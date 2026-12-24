@@ -1,0 +1,17 @@
+[package]
+name = "ldlib2"
+description = "Low Drag Lib2 in Rust: UI, layout, stylesheets, synchronised data, node graphs and the in-game editor framework."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+taffy.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

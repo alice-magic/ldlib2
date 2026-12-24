@@ -1,0 +1,6 @@
+/target
+# A second copy the Horizon tooling leaves inside the mod crate. The manifest's
+# path dependency points at the workspace-root `.horizon`, which IS tracked — a
+# bare clone has to build without fetching the SDK first.
+/crates/ldlib2-mod/.horizon
+**/*.rs.bk
