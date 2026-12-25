@@ -9,6 +9,7 @@
 //! happen rather than hidden.
 
 pub mod configurator;
+pub mod editor;
 pub mod gui;
 pub mod math;
 pub mod nodegraph;

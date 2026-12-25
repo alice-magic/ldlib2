@@ -51,6 +51,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, from_value, json, to_value};
 use uuid::Uuid;
 
+use super::ui::CustomEditor;
 use crate::math::HDRColor;
 use crate::syncdata::PersistedSerializable;
 use crate::utils::data::CompoundTag;
@@ -946,6 +947,8 @@ pub enum Editor {
     Slot(Registry),
     /// `ArrayConfiguratorGroup`. Adding, removing and reordering are edits of the whole list.
     List(ListEditor),
+    /// A widget of some other kind: whatever else extends `ValueConfigurator`.
+    Custom(Rc<dyn CustomEditor>),
 }
 
 impl Editor {
@@ -983,6 +986,7 @@ impl Editor {
                 _ => None,
             },
             Self::List(_) => value.is_array().then(|| value.clone()),
+            Self::Custom(editor) => editor.accept(value),
             Self::Search(_) | Self::Texture | Self::Renderer | Self::Row | Self::Slot(_) => {
                 Some(value.clone())
             }

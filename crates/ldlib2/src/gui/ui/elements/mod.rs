@@ -88,7 +88,7 @@ pub mod range;
 pub mod scene;
 pub mod scroll;
 pub mod selector;
-mod skin;
+pub(crate) mod skin;
 pub mod slots;
 pub mod stacks;
 pub mod tag_editor;
@@ -102,6 +102,7 @@ pub mod tree_list;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -116,7 +117,7 @@ use super::widget::{
     ElementRegistry, EventKind, Plain, UI, UIElement, UIEvent, WeakUIElement, Widget,
 };
 use crate::configurator::accessors::{IConfiguratorAccessor, ValueAccessor};
-use crate::configurator::core::{Binding, Configurable, Configurator, Editor};
+use crate::configurator::core::{Binding, Configurable, Configurator, Editor, Registry};
 use crate::syncdata::Subscription;
 use crate::utils::data::{CompoundTag, ItemStack};
 use crate::utils::text::Localization;
@@ -195,6 +196,33 @@ pub trait Game {
     fn template(&self, _path: &str) -> Option<UI> {
         None
     }
+
+    /// `BuiltInRegistries`, and for its tags `Registry.getTags` — what there is to pick from one. Asked
+    /// for whenever a row is made, so keep it: another `Arc` of the same is cheap.
+    fn registry(&self, _registry: Registry) -> Arc<[RegistryEntry]> {
+        Arc::default()
+    }
+
+    /// `ResourceInstance.createSelectorDialog` — has the user pick one of the editor's resources for an
+    /// [`Editor::Texture`] or an [`Editor::Renderer`], and calls `picked` with each they try. False when
+    /// there are no resources to pick from.
+    fn pick_resource(&self, _for: &Editor, _current: &Value, _picked: ResourcePicked) -> bool {
+        false
+    }
+}
+
+/// What [`Game::pick_resource`] calls with a resource. False when it cannot be used.
+pub type ResourcePicked = Rc<dyn Fn(Value) -> bool>;
+
+/// Something in a [`Registry`], as a search shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegistryEntry {
+    /// `Registry.getKey`, with its namespace.
+    pub id: String,
+    /// What it is called, translated. Empty for what has no name but its id, like a tag.
+    pub name: String,
+    /// The item that is its picture: itself, a block's item, a fluid's bucket, a spawn egg.
+    pub item: Option<String>,
 }
 
 /// What [`Game::pick_folder`] calls once the user is done.
@@ -242,7 +270,7 @@ impl Toolkit {
     }
 
     /// `new UIElement()`, for a part that stylesheets know by a class.
-    fn part(&self, class: &str) -> UIElement {
+    pub(crate) fn part(&self, class: &str) -> UIElement {
         let part = self.element(Plain);
         part.add_class(class);
         part
@@ -433,21 +461,21 @@ pub fn bind_source<W: Bindable>(
 
 /// The element a widget is in, which owns it.
 #[derive(Default)]
-struct Own(RefCell<WeakUIElement>);
+pub(crate) struct Own(RefCell<WeakUIElement>);
 
 impl Own {
-    fn set(&self, element: &UIElement) {
+    pub(crate) fn set(&self, element: &UIElement) {
         self.0.replace(element.downgrade());
     }
 
     /// `None` until [`Widget::init`].
-    fn get(&self) -> Option<UIElement> {
+    pub(crate) fn get(&self) -> Option<UIElement> {
         self.0.borrow().upgrade()
     }
 }
 
 /// A listener on `source` that is a method of `owner`'s widget, and holds `owner` weakly.
-fn method<W: Widget>(
+pub(crate) fn method<W: Widget>(
     owner: &UIElement,
     run: impl Fn(&W, &mut UIEvent) + 'static,
 ) -> impl Fn(&mut UIEvent) + 'static {
@@ -476,7 +504,7 @@ fn watch<W: Widget>(element: &UIElement, ids: &'static [PropertyId], changed: fn
 }
 
 /// `setDisplay`.
-fn set_displayed(element: &UIElement, is_displayed: bool) {
+pub(crate) fn set_displayed(element: &UIElement, is_displayed: bool) {
     let display = if is_displayed {
         Display::Flex
     } else {
@@ -583,7 +611,7 @@ fn saved_text<'a>(saved: &'a CompoundTag, name: &str) -> &'a str {
 
 /// Elements to try things on, for the tests of this package.
 #[cfg(test)]
-mod fixture {
+pub(crate) mod fixture {
     use std::time::Instant;
 
     use glam::Vec2;

@@ -11,7 +11,7 @@ macro_rules! sprites {
     ($sheet:literal: $($name:ident = $region:literal;)*) => {
         $(
             #[doc = concat!("The sprite at `", $region, "`: `x, y, width, height`, and its border.")]
-            pub(super) const $name: &str = concat!("sprite(", $sheet, ", ", $region, ")");
+            pub(crate) const $name: &str = concat!("sprite(", $sheet, ", ", $region, ")");
         )*
     };
 }
@@ -65,38 +65,40 @@ sprites! { "ldlib2:textures/gui/icon/gdp_icons.png":
 }
 
 /// `ItemSlot.ITEM_SLOT_TEXTURE` — `RECT_RD_T`, a little darker.
-pub(super) const ITEM_SLOT: &str = "sprite(ldlib2:textures/gui/gdp_styles.png, \
+pub(crate) const ITEM_SLOT: &str = "sprite(ldlib2:textures/gui/gdp_styles.png, \
      15, 29, 13, 13, 4, 4, 4, 4) color(#ffbbbbbb)";
 
 /// `Icons.EDIT_FILE`.
-pub(super) const EDIT_FILE: &str = "icon(edit_file)";
+pub(crate) const EDIT_FILE: &str = "icon(edit_file)";
 
 /// `ColorPattern.WHITE`.
-pub(super) const WHITE: &str = "#ffffffff";
+pub(crate) const WHITE: &str = "#ffffffff";
 /// `ColorPattern.GRAY`.
-pub(super) const GRAY: &str = "#ff666666";
+pub(crate) const GRAY: &str = "#ff666666";
 /// `ColorPattern.LIGHT_GRAY`.
-pub(super) const LIGHT_GRAY: &str = "#ffaaaaaa";
+pub(crate) const LIGHT_GRAY: &str = "#ffaaaaaa";
 /// `ColorPattern.T_GRAY`.
-pub(super) const T_GRAY: &str = "#66666666";
+pub(crate) const T_GRAY: &str = "#66666666";
 /// `ColorPattern.BLUE`.
-pub(super) const BLUE: &str = "#ff4852ff";
+pub(crate) const BLUE: &str = "#ff4852ff";
+/// `ColorPattern.T_BLUE`.
+pub(crate) const T_BLUE: &str = "#884852ff";
 /// `ColorPattern.T_WHITE`.
-pub(super) const T_WHITE: &str = "#88ffffff";
+pub(crate) const T_WHITE: &str = "#88ffffff";
 /// `ColorPattern.T_BLACK`.
-pub(super) const T_BLACK: &str = "#44222222";
+pub(crate) const T_BLACK: &str = "#44222222";
 /// `new ColorRectTexture(0x80FFFFFF)`, which a slot has over it while it is hovered or dragged onto.
-pub(super) const HALF_WHITE: &str = "#80ffffff";
+pub(crate) const HALF_WHITE: &str = "#80ffffff";
 /// `ColorPattern.LIGHT_GRAY.color`, which a placeholder is written in.
-pub(super) const PLACEHOLDER_COLOR: i32 = 0xffaa_aaaa_u32 as i32;
+pub(crate) const PLACEHOLDER_COLOR: i32 = 0xffaa_aaaa_u32 as i32;
 
 /// One of `Icons`, by the name of the constant in lower case.
-pub(super) fn icon(name: &str) -> Texture {
+pub(crate) fn icon(name: &str) -> Texture {
     Icons::get(name).unwrap_or_default()
 }
 
 /// The texture one of these stands for. Nothing for text that is not one.
-pub(super) fn texture(lss: &str) -> Texture {
+pub(crate) fn texture(lss: &str) -> Texture {
     Texture::parse(lss).unwrap_or_default()
 }
 
@@ -137,7 +139,7 @@ mod tests {
             );
         }
         for lss in [
-            WHITE, GRAY, LIGHT_GRAY, T_GRAY, BLUE, T_WHITE, T_BLACK, HALF_WHITE,
+            WHITE, GRAY, LIGHT_GRAY, T_GRAY, BLUE, T_BLUE, T_WHITE, T_BLACK, HALF_WHITE,
         ] {
             assert_eq!(texture(lss).shape, TextureShape::Fill, "{lss}");
         }

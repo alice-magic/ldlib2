@@ -2,9 +2,9 @@
 //!
 //! In Java an object adds widgets to a `ConfiguratorGroup`, which is one itself, and this puts that into a
 //! scroller. The [`Configurator`]s of this crate are a description, so what is here on top is a row for
-//! each. The widgets of `configurator.ui` are another package's. Until they are there, what this makes a
-//! row of are the elements there are: see [`default_editor`]. Whoever has others gives them to
-//! [`Inspector::set_editor`].
+//! each. What is in one are plain elements: see [`default_editor`]. Whoever has others gives them to
+//! [`Inspector::set_editor`], and those of `configurator.ui` are
+//! [`ui::maker`](crate::configurator::ui::maker).
 //!
 //! # The history
 //!
@@ -412,7 +412,7 @@ impl Widget for Inspector {
 }
 
 /// An element for a `W` that shows a value and hands on what the user makes of it.
-fn bound<W: Bindable>(
+pub(crate) fn bound<W: Bindable>(
     kit: &Toolkit,
     widget: W,
     set_up: impl FnOnce(&W),
