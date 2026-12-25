@@ -126,17 +126,23 @@ impl Writer {
 #[derive(Debug)]
 pub struct Reader<'a> {
     cursor: Cursor<&'a [u8]>,
+    depth: u32,
 }
 
 /// The largest single length prefix honoured, so a corrupt varint costs an empty value instead of an
 /// allocation nobody can fill.
 const MAX_LEN: usize = 1 << 20;
 
+/// How deep [`Reader::read_value`] will nest. A buffer is finite, so this only binds on input that
+/// repeats one container tag; past it the value is null rather than a stack overflow.
+const MAX_DEPTH: u32 = 256;
+
 impl<'a> Reader<'a> {
     /// Wrap a byte slice.
     pub fn new(bytes: &'a [u8]) -> Self {
         Self {
             cursor: Cursor::new(bytes),
+            depth: 0,
         }
     }
 
@@ -196,6 +202,27 @@ impl<'a> Reader<'a> {
 
     /// Read a value written by [`Writer::write_value`].
     pub fn read_value(&mut self) -> Value {
+        if self.depth >= MAX_DEPTH {
+            // Past the limit, consume a container's length and its children without descending, so
+            // the caller's own loop still sees the right number of values. Depth does not grow here.
+            return match self.read_byte() {
+                ARRAY | OBJECT => {
+                    let len = self.read_len();
+                    for _ in 0..len {
+                        let _ = self.read_value();
+                    }
+                    Value::Null
+                }
+                _ => Value::Null,
+            };
+        }
+        self.depth += 1;
+        let value = self.read_value_inner();
+        self.depth -= 1;
+        value
+    }
+
+    fn read_value_inner(&mut self) -> Value {
         match self.read_byte() {
             NULL => Value::Null,
             FALSE => Value::Bool(false),
@@ -336,5 +363,28 @@ mod tests {
         let mut r = Reader::new(&[7, 1, 2]);
         assert_eq!(r.read_bytes(), vec![1, 2]);
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn nesting_past_the_depth_limit_stops_instead_of_overflowing() {
+        // Twice the limit, one child per level, and no leaf at the bottom: the recursion has to stop
+        // somewhere and still consume the whole buffer. An array, because an object would need a key
+        // per entry and this buffer is hand-built.
+        let mut w = Writer::new();
+        for _ in 0..(MAX_DEPTH * 2) {
+            w.buf.push(ARRAY);
+            w.write_var_int(1);
+        }
+        let mut r = Reader::new(w.as_bytes());
+        let value = r.read_value();
+        assert!(value.is_array());
+        assert_eq!(r.remaining(), 0);
+
+        // A shallow value is untouched by the limit.
+        let value = json!([[[1, 2], [3]], {"a": true}]);
+        let mut w = Writer::new();
+        w.write_value(&value);
+        let mut r = Reader::new(w.as_bytes());
+        assert_eq!(r.read_value(), value);
     }
 }
