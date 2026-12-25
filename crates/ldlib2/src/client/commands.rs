@@ -10,6 +10,9 @@
 //! | `ldlib2_font mode`, `ldlib2_font stats` | the next [`FontRenderMode`](super::config::FontRenderMode), and the readout. While developing |
 //! | `ldlib2_screen_test <name>` | opens a UI that was added with [`Client::add_screen_test`] |
 //!
+//! A command does something to a [`Client`], unless it says to what else. Those of a server are the same tree, over
+//! a [`CommandSource`](crate::core::CommandSource).
+//!
 //! # What was dropped
 //!
 //! - `ldlib2_autotest`, which is the UI tests'. They add it themselves, with [`Commands::add`].
@@ -23,25 +26,35 @@ use super::Client;
 
 /// What a command does: with the text after it, and saying what came of it, a text to show. An error is one to
 /// show in red.
-pub type RunCommand = Rc<dyn Fn(&mut Client, &str) -> Result<String, String>>;
+pub type RunCommand<S = Client> = Rc<dyn Fn(&mut S, &str) -> Result<String, String>>;
 
 /// What could be typed after a command.
-pub type Suggest = Rc<dyn Fn(&Client) -> Vec<String>>;
+pub type Suggest<S = Client> = Rc<dyn Fn(&S) -> Vec<String>>;
 
 /// `LiteralArgumentBuilder` — a word, and what can follow it.
-#[derive(Clone)]
-pub struct Command {
+pub struct Command<S = Client> {
     /// The word.
     pub name: String,
     /// `then`.
-    pub children: Vec<Command>,
+    pub children: Vec<Command<S>>,
     /// `executes`. With [`Self::suggest`] it takes a text, and without it none.
-    pub run: Option<RunCommand>,
+    pub run: Option<RunCommand<S>>,
     /// `argument` and `suggests`.
-    pub suggest: Option<Suggest>,
+    pub suggest: Option<Suggest<S>>,
 }
 
-impl Command {
+impl<S> Clone for Command<S> {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            children: self.children.clone(),
+            run: self.run.clone(),
+            suggest: self.suggest.clone(),
+        }
+    }
+}
+
+impl<S> Command<S> {
     /// One that only begins others.
     pub fn new(name: &str, children: Vec<Self>) -> Self {
         Self {
@@ -53,9 +66,9 @@ impl Command {
     }
 
     /// One that does something.
-    pub fn leaf(name: &str, run: impl Fn(&mut Client) -> Result<String, String> + 'static) -> Self {
+    pub fn leaf(name: &str, run: impl Fn(&mut S) -> Result<String, String> + 'static) -> Self {
         Self {
-            run: Some(Rc::new(move |client, _| run(client))),
+            run: Some(Rc::new(move |source, _| run(source))),
             ..Self::new(name, Vec::new())
         }
     }
@@ -63,8 +76,8 @@ impl Command {
     /// One that takes a text: the rest of the line.
     pub fn with_text(
         name: &str,
-        suggest: impl Fn(&Client) -> Vec<String> + 'static,
-        run: impl Fn(&mut Client, &str) -> Result<String, String> + 'static,
+        suggest: impl Fn(&S) -> Vec<String> + 'static,
+        run: impl Fn(&mut S, &str) -> Result<String, String> + 'static,
     ) -> Self {
         Self {
             run: Some(Rc::new(run)),
@@ -96,8 +109,19 @@ impl fmt::Display for CommandError {
 impl Error for CommandError {}
 
 /// All of them. A clone has the same ones.
-#[derive(Clone, Default)]
-pub struct Commands(Rc<RefCell<Vec<Command>>>);
+pub struct Commands<S = Client>(Rc<RefCell<Vec<Command<S>>>>);
+
+impl<S> Clone for Commands<S> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<S> Default for Commands<S> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
 
 /// The first word of a line, and what is after it.
 fn first_word(line: &str) -> (&str, &str) {
@@ -112,7 +136,7 @@ impl Commands {
         let commands = Self::default();
         commands.add(Command::new(
             "ldlib2_client",
-            vec![Command::leaf("reload_shader", |client| {
+            vec![Command::leaf("reload_shader", |client: &mut Client| {
                 client.reload_shaders();
                 Ok("Shaders reloaded".to_owned())
             })],
@@ -121,13 +145,13 @@ impl Commands {
             commands.add(Command::new(
                 "ldlib2_font",
                 vec![
-                    Command::leaf("mode", |client| {
+                    Command::leaf("mode", |client: &mut Client| {
                         let mut font = client.config.font();
                         font.font_render_mode = font.font_render_mode.next();
                         client.config.set_font(&font);
                         Ok(format!("LDLib text: {}", font.font_render_mode.name()))
                     }),
-                    Command::leaf("stats", |client| {
+                    Command::leaf("stats", |client: &mut Client| {
                         let is_shown = client.toggle_font_overlay();
                         let state = if is_shown { "enabled" } else { "disabled" };
                         Ok(format!("LDLib font stats overlay {state}"))
@@ -146,9 +170,11 @@ impl Commands {
         ));
         commands
     }
+}
 
+impl<S> Commands<S> {
     /// `dispatcher.register` — a command with this first word takes the place of another.
-    pub fn add(&self, command: Command) {
+    pub fn add(&self, command: Command<S>) {
         let mut all = self.0.borrow_mut();
         all.retain(|known| known.name != command.name);
         all.push(command);
@@ -161,7 +187,7 @@ impl Commands {
     }
 
     /// Follows a line as far as it is words of commands: the last of those, and what comes after.
-    fn find<'l>(&self, line: &'l str) -> Option<(Command, &'l str)> {
+    fn find<'l>(&self, line: &'l str) -> Option<(Command<S>, &'l str)> {
         let (word, mut rest) = first_word(line);
         let all = self.0.borrow();
         let mut command = all.iter().find(|command| command.name == word)?;
@@ -180,7 +206,7 @@ impl Commands {
     /// # Errors
     ///
     /// When there is no such command, or it did not work.
-    pub fn run(&self, client: &mut Client, line: &str) -> Result<String, CommandError> {
+    pub fn run(&self, source: &mut S, line: &str) -> Result<String, CommandError> {
         let line = line.trim();
         let unknown = |rest: &str| CommandError::Unknown(rest.to_owned());
         let (command, rest) = self.find(line).ok_or_else(|| unknown(line))?;
@@ -190,11 +216,11 @@ impl Commands {
             return Err(unknown(rest));
         }
         let run = command.run.ok_or_else(|| unknown(rest))?;
-        run(client, rest).map_err(CommandError::Failed)
+        run(source, rest).map_err(CommandError::Failed)
     }
 
     /// `suggests` — what the last word of a line could be.
-    pub fn suggest(&self, client: &Client, line: &str) -> Vec<String> {
+    pub fn suggest(&self, source: &S, line: &str) -> Vec<String> {
         let is_new = line.ends_with(char::is_whitespace);
         let begun = if is_new {
             ""
@@ -210,7 +236,7 @@ impl Commands {
                     let children = command.children.iter().map(|child| child.name.clone());
                     let texts = command
                         .suggest
-                        .map_or(Vec::new(), |suggest| suggest(client));
+                        .map_or(Vec::new(), |suggest| suggest(source));
                     children.chain(texts).collect()
                 }
                 _ => Vec::new(),

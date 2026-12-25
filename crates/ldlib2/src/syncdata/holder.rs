@@ -18,8 +18,8 @@
 //! the fields are, the methods here return false or an error, and change nothing they cannot make
 //! sense of.
 //!
-//! `IAsyncLogic` is not here either. It is a thread that calls [`SyncHolder::passively_sync`] every
-//! period, and whoever has such a thread calls [`SyncPacketBatch::sync`] from it.
+//! Nor is there a thread. A holder is `Rc`s, and cannot be on [the one there is](crate::async) for what
+//! can. Whoever has the holders calls [`SyncPacketBatch::sync`] for each, every tick.
 
 use crate::syncdata::accessor::Accessor;
 use crate::syncdata::bitset::BitSet;

@@ -11,7 +11,7 @@
 //! | `IBlockEntityManagedHolder` | [`BlockEntityHolder::tracking_pos`]. The level is only needed to send |
 //! | `IBlockEntityManaged` | `set_changed` for `notifyPersistence`, and `render_update` for `scheduleRenderUpdate`, which `@RequireRerender` calls |
 //! | `ISyncBlockEntity` `IRPCBlockEntity` | [`SyncHolder`] and [`RpcManagedHolder`]. The position and the type that their packets begin with are the caller's to write |
-//! | `ISyncPersistRPCBlockEntity` | [`ManagedHolder`]. `useAsyncThread` and `isAsyncValid` are for whoever has the thread |
+//! | `ISyncPersistRPCBlockEntity` | [`ManagedHolder`]. `useAsyncThread` and `isAsyncValid` are gone, for it is [not on another thread](crate::async) |
 //!
 //! A block entity that also sends or saves something that is not a field implements the traits itself,
 //! as `writeCustomSyncData` is overridden in Java, and can still have one of these to do the rest.

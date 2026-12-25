@@ -124,7 +124,7 @@ pub struct ItemSlot {
 }
 
 /// `ItemStack.isEmpty`.
-fn some_item(stack: Option<ItemStack>) -> Option<ItemStack> {
+pub(crate) fn some_item(stack: Option<ItemStack>) -> Option<ItemStack> {
     stack.filter(|stack| stack.count > 0 && stack.id != "minecraft:air")
 }
 
@@ -326,7 +326,7 @@ pub struct FluidSlot {
 }
 
 /// `FluidStack.isEmpty`.
-fn some_fluid(stack: Option<FluidStack>) -> Option<FluidStack> {
+pub(crate) fn some_fluid(stack: Option<FluidStack>) -> Option<FluidStack> {
     stack.filter(|stack| stack.amount > 0 && stack.id != "minecraft:empty")
 }
 

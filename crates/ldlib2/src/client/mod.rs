@@ -8,12 +8,14 @@
 //!
 //! - [`ClientHost`] is what the library asks of the game. It adds little of its own. Mostly it says that whoever
 //!   runs a client answers [`Game`], what elements ask; [`GuiHost`], what drawing asks; and [`FontHost`], what
-//!   opening a font takes. They stay three traits, for a server has the first and a test only the second.
+//!   opening a font takes. They stay three traits, for a server has the first and a test only the second. What it
+//!   shares with a [`ServerHost`](crate::core::ServerHost) is [`Platform`].
 //! - [`Client`] is what the game asks of the library. It holds what are thirty static fields in Java, and each of
 //!   its methods is one of the events `ClientProxy` and `ClientEventListener` listen to.
 //!
 //! So `ClientProxy` is no listener that a loader finds, but [`Client::new`]; and what it registers with NeoForge
-//! are fields to add to. There can be two clients, as in the tests.
+//! are fields to add to. There can be two clients, as in the tests. A server is a [`Server`](crate::core::Server),
+//! which is made the same way.
 //!
 //! # What `mod-ldlib2` implements
 //!
@@ -68,14 +70,12 @@
 //!
 //! Of the small packages around this one:
 //!
-//! - `plugin` finds classes that want to be called when the library has loaded. Here they call the library.
-//! - `registry` finds classes by an annotation and has a map of them. Each map is where it is used:
+//! - `registry` finds classes by an annotation and has a map of them. Each map of a client is where it is used:
 //!   [`ElementRegistry`], [`RendererRegistry`](renderer::RendererRegistry), and
-//!   [`Toolkit::register`] for what is built in.
+//!   [`Toolkit::register`] for what is built in. The plain one is in [`registry`](crate::registry).
 //! - `gui.event` and `gui.slot` are about `AbstractContainerMenu` and its slots, which an
 //!   [`ItemSlot`](crate::gui::ui::elements::stacks::ItemSlot) does without.
-//! - `integration.xei` is three plugins for three recipe viewers, each made of the viewer's own classes.
-//! - `core.mixins` changes Minecraft's classes. What each was for is said where that is.
+//! - `plugin`, `integration` and `core.mixins` are in [`core`](crate::core), which says what became of them.
 //!
 //! `networking` is [a module of its own](crate::networking).
 //!
@@ -110,6 +110,7 @@ use self::renderer::BlockRenderers;
 use self::scene::ScenePass;
 use self::shader::ShaderLibrary;
 use self::window::{WindowId, Windows};
+use crate::core::Platform;
 use crate::gui::editor::EditorTools;
 use crate::gui::texture::AtlasSprite;
 use crate::gui::ui::elements::{Game, Toolkit};
@@ -124,7 +125,7 @@ use crate::utils::Rng;
 use crate::utils::xml::TextStyle;
 
 /// What a client asks of the game. See [the module](self).
-pub trait ClientHost: Game + GuiHost + FontHost {
+pub trait ClientHost: Platform + Game + GuiHost + FontHost {
     /// `ResourceManager.getResource`, of a text file: `shaders/core/fbm.json` of `ldlib2`. With
     /// [`AssetFiles`](crate::utils::assets::AssetFiles) that is [`read_asset`](shader::read_asset).
     fn read_file(&self, _namespace: &str, _path: &str) -> Option<String> {
@@ -134,11 +135,6 @@ pub trait ClientHost: Game + GuiHost + FontHost {
     /// `FileToIdConverter.listMatchingResources("lss")` — every stylesheet, as its location and its text.
     fn stylesheet_files(&self) -> Vec<(String, String)> {
         Vec::new()
-    }
-
-    /// `Platform.isDevEnv` — whether whoever plays works on a mod.
-    fn is_developing(&self) -> bool {
-        false
     }
 }
 
@@ -578,6 +574,12 @@ pub(crate) mod fixture {
         }
     }
 
+    impl Platform for TestClientHost {
+        fn is_developing(&self) -> bool {
+            true
+        }
+    }
+
     impl ClientHost for TestClientHost {
         fn read_file(&self, namespace: &str, path: &str) -> Option<String> {
             let shader = r#"{ "vertex": "test:flat", "fragment": "test:flat", "uniforms": [
@@ -590,10 +592,6 @@ pub(crate) mod fixture {
         fn stylesheet_files(&self) -> Vec<(String, String)> {
             let sheet = "#title { background: #ff0000ff; width: 30; height: 9; }";
             vec![("test:lss/own.lss".to_owned(), sheet.to_owned())]
-        }
-
-        fn is_developing(&self) -> bool {
-            true
         }
     }
 

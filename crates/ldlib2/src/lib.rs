@@ -8,13 +8,17 @@
 //! Every module names the Java class it reproduces, and the deviations are written down where they
 //! happen rather than hidden.
 
+pub mod r#async;
 pub mod client;
 pub mod configurator;
+pub mod core;
 pub mod editor;
 pub mod gui;
 pub mod math;
+pub mod misc;
 pub mod networking;
 pub mod nodegraph;
+pub mod registry;
 pub mod syncdata;
 pub mod uitest;
 pub mod utils;
