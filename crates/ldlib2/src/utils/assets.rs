@@ -78,7 +78,7 @@ use serde_json::{Value, json};
 use super::files::{DirEntry, FileUtility};
 
 /// How a reference spells the assets folder, whatever the game directory is.
-const ASSETS_PREFIX: &str = "./ldlib2/assets/";
+pub(crate) const ASSETS_PREFIX: &str = "./ldlib2/assets/";
 
 /// `AssetMounts.Mount` — a namespace whose own files live somewhere else.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +152,11 @@ impl AssetMounts {
             game,
             mounts: BTreeMap::new(),
         }
+    }
+
+    /// The game directory, which references are relative to. Absolute.
+    pub fn game(&self) -> &Path {
+        &self.game
     }
 
     /// `mount` — make `directory` the home of `namespace`, replacing the one it had.
@@ -645,7 +650,7 @@ fn join(parent: &str, child: &str) -> String {
 }
 
 /// `Path.toAbsolutePath().normalize()`. It looks at the path alone, so a link is not followed.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     // `absolute` refuses an empty path, which in Java is the current directory.
     let path = Path::new(".").join(path);
     let absolute = std::path::absolute(&path).unwrap_or(path);
@@ -663,7 +668,7 @@ fn normalize(path: &Path) -> PathBuf {
 /// `base.relativize(path)`, or `None` when `path` is not `base` or inside it. Both are normalized.
 ///
 /// Names compare as the platform's paths do in Java: on Windows, without regard to case.
-fn relative<'a>(path: &'a Path, base: &Path) -> Option<&'a Path> {
+pub(crate) fn relative<'a>(path: &'a Path, base: &Path) -> Option<&'a Path> {
     let is_same = |a: &OsStr, b: &OsStr| {
         a == b
             || cfg!(windows)
@@ -683,12 +688,12 @@ fn is_inside(path: &Path, base: &Path) -> bool {
 }
 
 /// Whether `file`, however it is spelled, is `folder`, which is normalized.
-fn is_same(file: &Path, folder: &Path) -> bool {
+pub(crate) fn is_same(file: &Path, folder: &Path) -> bool {
     relative(&normalize(file), folder).is_some_and(|rest| rest.as_os_str().is_empty())
 }
 
 /// A relative path as a reference spells it, with `/` whatever the platform.
-fn spell(relative: &Path) -> Option<String> {
+pub(crate) fn spell(relative: &Path) -> Option<String> {
     let names: Option<Vec<&str>> = relative.iter().map(OsStr::to_str).collect();
     Some(names?.join("/"))
 }

@@ -310,7 +310,7 @@ pub(super) fn texture(kit: &Toolkit, now: Value, edit: Edit) -> UIElement {
 }
 
 /// A level with nothing in it but a [`RENDERER_BLOCK`] that has this one.
-fn level_with(renderer: &Value) -> VirtualLevel {
+pub(crate) fn level_with(renderer: &Value) -> VirtualLevel {
     let mut tag = CompoundTag::new();
     tag.insert(RENDERER_KEY.to_owned(), renderer.clone());
     let block = BlockInfo {

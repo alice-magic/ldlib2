@@ -122,7 +122,7 @@ impl FileRequest {
 }
 
 /// `File.getName`.
-fn name_of(path: &Path) -> String {
+pub(crate) fn name_of(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
 }
@@ -676,19 +676,19 @@ impl FileBrowser {
 }
 
 /// Whether there is something of that name, be it a link that leads nowhere.
-fn is_taken(files: &AssetFiles, path: &Path) -> bool {
+pub(crate) fn is_taken(files: &AssetFiles, path: &Path) -> bool {
     files.locate(path).is_some() || path.is_symlink()
 }
 
 /// `isValidName` — whether a file can have that name, wherever it is taken.
-fn is_valid_name(name: &str) -> bool {
+pub(crate) fn is_valid_name(name: &str) -> bool {
     let is_wrong = |c: char| r#"\/:*?"<>|"#.contains(c) || c.is_control();
     !name.trim().is_empty() && name != "." && name != ".." && !name.contains(is_wrong)
 }
 
 /// `deleteRecursively` — deletes a file, or a folder with everything in it. A link is taken away, and what
 /// it leads to stays.
-fn delete(path: &Path) -> bool {
+pub(crate) fn delete(path: &Path) -> bool {
     let is_folder = fs::symlink_metadata(path).is_ok_and(|data| data.is_dir());
     if is_folder {
         return fs::remove_dir_all(path).is_ok();
@@ -699,7 +699,7 @@ fn delete(path: &Path) -> bool {
 
 /// `File.getCanonicalFile` — the one path of a file, with links followed and in the case it has. As much of
 /// it as is there: Rust's own only takes what is.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut above = path.ancestors();
     let known = above.find_map(|above| {

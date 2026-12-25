@@ -14,7 +14,8 @@
 //!
 //! # What was dropped
 //!
-//! - `getResources`, for `editor.resource` is not ported.
+//! - `getResources`. Whoever opens a project knows its type, and hands the panels the
+//!   [`Resources`](super::resource::Resources) for that.
 //! - `openProject`, which is [`ProjectType::load`] and then the editor's `loadProject`. For the same
 //!   reason a project hears of the editor's [`Keymap`] when it is opened, and of nothing else of it. That
 //!   is what Java's own example wants the editor for.
