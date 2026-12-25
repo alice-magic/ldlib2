@@ -421,6 +421,11 @@ impl ColorUtils {
         let value = value.to_ascii_lowercase();
 
         if let Some(hex) = value.strip_prefix('#') {
+            // A hex colour is ASCII by definition. Without this, "#é1" has a three-byte length and
+            // reaches the #RGB arm, where slicing one byte lands inside the character.
+            if !hex.is_ascii() {
+                return None;
+            }
             return match hex.len() {
                 3 => {
                     // #RGB expands each nibble by repeating it: F becomes FF.
@@ -517,6 +522,10 @@ mod tests {
         assert_eq!(ColorUtils::parse_color("rgba(1,2,3,2)"), None);
         assert_eq!(ColorUtils::parse_color("rebeccapurple"), None);
         assert_eq!(ColorUtils::parse_color(""), None);
+        // "#é1" is three bytes but two characters. It used to reach the #RGB arm and slice inside
+        // the character, panicking rather than rejecting.
+        assert_eq!(ColorUtils::parse_color("#é1"), None);
+        assert_eq!(ColorUtils::parse_color("#1234é6"), None);
     }
 
     #[test]
