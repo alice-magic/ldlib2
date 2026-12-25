@@ -11,6 +11,12 @@ publish = false
 ldlib2 = { path = "../ldlib2" }
 # The pinned SDK's API crate, fetched into .horizon/sdk/ by any `cargo horizon-mod` command.
 horizon-mod-api = { path = "../../.horizon/sdk/api/crates/horizon-mod-api" }
+glam.workspace = true
+log = "0.4"
+
+# The one of this workspace, whose randomness needs the game's clock.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
 
 [package.metadata.horizon]
 sdk = "c666da0ce8ba97d5542e9d321d40f9df10455e29"

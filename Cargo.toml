@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ldlib2", "crates/ldlib2-mod"]
+members = ["crates/ldlib2", "crates/ldlib2-mod", "crates/wasm-bindgen", "crates/wasm-bindgen-macro"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,10 @@ taffy = "0.9"
 # `js` is what lets `uuid` compile for `wasm32-unknown-unknown`, which is what `cargo horizon-mod
 # build --wasm` targets. It is inert on every other target.
 uuid = { version = "1", features = ["v4", "v7", "serde", "js"] }
+
+# The game has no JavaScript, and refuses a mod that imports any. See the head of that crate.
+[patch.crates-io]
+wasm-bindgen = { path = "crates/wasm-bindgen" }
 
 # Tests run natively; full debug info would only cost disk.
 [profile.dev]

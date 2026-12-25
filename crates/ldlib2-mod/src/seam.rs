@@ -1,0 +1,383 @@
+//! `ClientProxy` and `ClientEventListener` — the library's [`Client`], and what the game's events do to it.
+//!
+//! There is one for the client, in a thread's own storage: the library is made of [`Rc`](std::rc::Rc)s, a mod has
+//! to be `Sync`, and all of the client's hooks are on one thread. On any other thread there is none, and
+//! [`with`] does nothing.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use glam::Vec2;
+use ldlib2::client::config::FontRenderMode;
+use ldlib2::client::window::modifiers;
+use ldlib2::client::{Client, ClientFrame};
+use ldlib2::gui::ui::rendering::FrameInput;
+use ldlib2::gui::ui::widget::ModularUI;
+use ldlib2::utils::Rng;
+use mod_api::{ClientHost, DrawContext, ScreenView, Text};
+
+use crate::draw;
+use crate::host::GameHost;
+use crate::panel::{self, Place, Values};
+
+/// The id of the mod, which its screen has too.
+pub const MOD_ID: &str = "ldlib2";
+/// The layer of the HUD that the library's are in.
+pub const LAYER: &str = "ldlib2:huds";
+
+/// How many ticks a screen waits for the game to close another, such as the chat the command was typed in. After
+/// that it is forgotten, and does not come up when nobody expects it any more.
+const PATIENCE: u32 = 20;
+
+/// The client, and how far the game is with it.
+pub struct Seam {
+    client: Client,
+    host: GameHost,
+    /// Whether the game has our screen open, and not only the library.
+    is_open: bool,
+    /// The same, for the panel of the HUD to make room for it.
+    has_screen: Rc<Cell<bool>>,
+    /// How often in a row the game did not open our screen.
+    refusals: u32,
+    /// Whether resources were loaded since they were last read.
+    is_stale: bool,
+    /// What was said to be missing already.
+    missing: BTreeSet<&'static str>,
+}
+
+thread_local! {
+    static SEAM: RefCell<Option<Seam>> = const { RefCell::new(None) };
+}
+
+/// Does something with the client. `None` before [`start`], and on a thread that has no client.
+pub fn with<T>(act: impl FnOnce(&mut Seam) -> T) -> Option<T> {
+    SEAM.with(|seam| seam.try_borrow_mut().ok()?.as_mut().map(act))
+}
+
+/// Makes the client, with the panel in it. For `client_setup`, when there are resources.
+pub fn start(game: &dyn ClientHost) {
+    // Nothing can have an id before this.
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen::host::stir(game.millis());
+    let host = GameHost::default();
+    host.follow(game);
+    host.read(game);
+    let seam = Seam::new(host, game.millis());
+    SEAM.with(|own| own.replace(Some(seam)));
+}
+
+fn add_panel(client: &mut Client, has_screen: Rc<Cell<bool>>, now: Instant) {
+    let values = Values::default();
+    let Some(ui) = panel::make(client, &values, Place::Corner) else {
+        log::error!("the panel could not be made");
+        return;
+    };
+    let hud = client.run(ui, now);
+    let is_shown = move || (!has_screen.get()).then(|| hud.clone());
+    client.huds.add("ldlib2:panel", is_shown);
+    client.add_screen_test(panel::NAME, move |client| {
+        let ui = panel::make(client, &values, Place::Middle);
+        let ui = ui.expect("the one of the HUD was made of the same");
+        // A screen test is only an element, and so its stylesheets have to be.
+        for sheet in ui.stylesheets {
+            ui.root.add_local_stylesheet(sheet);
+        }
+        ui.root
+    });
+}
+
+impl Seam {
+    /// `new ClientProxy`, over a host that has read what there is.
+    fn new(host: GameHost, seed: u64) -> Self {
+        let now = ldlib2::client::ClientHost::now(&host);
+        let mut client = Client::new(host.clone(), Rng::from_seed(seed));
+        // Letters from an atlas would take a decoder for fonts, and the game has one.
+        let mut font = client.config.font();
+        font.font_render_mode = FontRenderMode::Vanilla;
+        client.config.set_font(&font);
+        client.reload();
+        // The setting counts from the next tick, and a frame may come before that.
+        client.tick(now);
+        let has_screen = Rc::new(Cell::new(false));
+        add_panel(&mut client, Rc::clone(&has_screen), now);
+        Self {
+            client,
+            host,
+            is_open: false,
+            refusals: 0,
+            is_stale: false,
+            has_screen,
+            missing: BTreeSet::new(),
+        }
+    }
+
+    /// `RegisterClientReloadListenersEvent` — has the next tick read the resources again. They cannot be read yet:
+    /// see [`GameHost::read`].
+    pub fn reload(&mut self) {
+        self.is_stale = true;
+    }
+
+    /// `RegisterClientCommandsEvent` — each command with each word that can follow it.
+    pub fn usages(&self) -> Vec<String> {
+        let commands = &self.client.commands;
+        let usages = |name: String| {
+            let words = commands.suggest(&self.client, &format!("{name} "));
+            words.into_iter().map(move |word| format!("{name} {word}"))
+        };
+        commands.names().into_iter().flat_map(usages).collect()
+    }
+
+    /// Runs a line that was typed, if it is a command of the library's. False when it is not.
+    pub fn command(&mut self, game: &mut dyn ClientHost, line: &str) -> bool {
+        let first = line.split_whitespace().next().unwrap_or_default();
+        if !self
+            .client
+            .commands
+            .names()
+            .iter()
+            .any(|name| name == first)
+        {
+            return false;
+        }
+        self.host.follow(game);
+        let commands = self.client.commands.clone();
+        let answer = match commands.run(&mut self.client, line) {
+            Ok(answer) => answer,
+            Err(error) => format!("§c{error}"),
+        };
+        if !answer.is_empty() && game.chat_line(Text::literal(answer)).is_err() {
+            log::warn!("the answer to /{line} is too long for the chat");
+        }
+        true
+    }
+
+    /// `ClientTickEvent.Post` — and `setScreen` with it: the game opens ours once the chat is closed, and the
+    /// library's ends when the game's did.
+    pub fn tick(&mut self, game: &mut dyn ClientHost) {
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen::host::stir(game.millis());
+        let now = self.host.follow(game);
+        if std::mem::take(&mut self.is_stale) {
+            self.host.read(game);
+            self.client.reload();
+        }
+        let is_ours = game.mod_screen() == Some(MOD_ID);
+        if self.is_open && !is_ours {
+            self.is_open = false;
+            self.client.close_screen();
+        } else if self.client.screen().is_some() && !self.is_open {
+            self.is_open = is_ours || game.mod_screen_open(MOD_ID);
+            self.refusals = if self.is_open { 0 } else { self.refusals + 1 };
+            if self.refusals > PATIENCE {
+                self.refusals = 0;
+                self.client.close_screen();
+            }
+        }
+        self.has_screen.set(self.is_open);
+        self.client.tick(now);
+    }
+
+    fn input(&self, mouse: [f32; 2], partial_tick: f32, game: &dyn ClientHost) -> FrameInput {
+        FrameInput {
+            mouse: Vec2::from_array(mouse),
+            partial_tick,
+            time: Duration::from_millis(game.millis()),
+            ..FrameInput::default()
+        }
+    }
+
+    /// `RegisterGuiLayersEvent` — the layers of the library, in the one layer of the game that is ours.
+    pub fn draw_huds(&mut self, game: &dyn ClientHost, to: &mut dyn DrawContext) {
+        let now = self.host.follow(game);
+        let input = self.input([0.0; 2], 0.0, game);
+        let frame = self.client.draw_huds(self.host.window(), input, now);
+        self.draw(&frame, to);
+    }
+
+    /// `ScreenEvent.Render`.
+    pub fn draw_screen(
+        &mut self,
+        game: &dyn ClientHost,
+        view: &ScreenView<'_>,
+        to: &mut dyn DrawContext,
+    ) {
+        let now = self.host.follow(game);
+        self.moved(view);
+        let input = self.input(view.mouse, view.partial_tick, game);
+        let (copy, frame) = self
+            .client
+            .draw_screen(self.host.window(), input, now, true);
+        if copy.is_some() {
+            self.miss(["picture of the game"]);
+        }
+        self.draw(&frame, to);
+    }
+
+    /// `RenderFrameEvent.Post`.
+    pub fn end_frame(&mut self, game: &dyn ClientHost, to: &mut dyn DrawContext) {
+        let now = self.host.follow(game);
+        let input = self.input([0.0; 2], 0.0, game);
+        let surface = self.host.window();
+        let (overlay, end) = self
+            .client
+            .end_frame(&surface, input, now, true, self.is_open);
+        if !end.captures.is_empty() {
+            self.miss(["picture of the game"]);
+        }
+        if !end.windows.is_empty() {
+            self.miss(["window of the system"]);
+        }
+        self.draw(&overlay, to);
+    }
+
+    fn draw(&mut self, frame: &ClientFrame, to: &mut dyn DrawContext) {
+        let missing = draw::frame(frame, self.host.window().gui_scale, to);
+        self.miss(missing);
+    }
+
+    /// Says once what is asked for and cannot be drawn.
+    fn miss(&mut self, names: impl IntoIterator<Item = &'static str>) {
+        for name in names {
+            if self.missing.insert(name) {
+                log::warn!("a UI asks for what this mod cannot draw: {name}");
+            }
+        }
+    }
+
+    /// The screen, if the game shows it.
+    fn screen(&self) -> Option<&ModularUI> {
+        self.client.screen().filter(|_| self.is_open)
+    }
+
+    /// `Screen.mouseMoved` and `mouseDragged`.
+    pub fn moved(&self, view: &ScreenView<'_>) {
+        let at = Vec2::from_array(view.mouse);
+        if let Some(screen) = self.screen().filter(|screen| screen.pointer() != at) {
+            screen.mouse_moved(at);
+        }
+    }
+
+    /// `Screen.mouseClicked` and `mouseReleased`. False when the screen is not ours.
+    pub fn button(
+        &self,
+        game: &dyn ClientHost,
+        view: &ScreenView<'_>,
+        button: i32,
+        mods: u32,
+        is_down: bool,
+    ) -> bool {
+        self.moved(view);
+        let now = self.host.follow(game);
+        let Some(screen) = self.screen() else {
+            return false;
+        };
+        let at = Vec2::from_array(view.mouse);
+        screen.set_modifiers(modifiers(mods as i32));
+        if is_down {
+            screen.mouse_pressed(at, button);
+        } else {
+            screen.mouse_released(at, button, now);
+        }
+        true
+    }
+
+    /// `Screen.mouseScrolled`. False when the screen is not ours.
+    pub fn scrolled(&self, view: &ScreenView<'_>, by: [f64; 2]) -> bool {
+        self.moved(view);
+        let by = Vec2::new(by[0] as f32, by[1] as f32);
+        let screen = self.screen();
+        screen
+            .map(|screen| screen.mouse_scrolled(Vec2::from_array(view.mouse), by))
+            .is_some()
+    }
+
+    /// `GameShuttingDownEvent`.
+    pub fn close(&mut self) {
+        self.client.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mod_api::{GuiClipRefusal, GuiVertex};
+
+    use super::*;
+
+    /// Writes down the texts, and counts the triangles.
+    #[derive(Default)]
+    struct Drawn {
+        texts: Vec<String>,
+        triangles: usize,
+    }
+
+    impl DrawContext for Drawn {
+        fn triangles(&mut self, triangles: &[[GuiVertex; 3]]) {
+            self.triangles += triangles.len();
+        }
+
+        fn text_scaled(&mut self, text: &str, _: [f32; 2], _: u32, _: bool, scale: f32) {
+            assert_eq!(scale, 1.0);
+            self.texts.push(text.to_owned());
+        }
+
+        fn push_clip(&mut self, _: [f32; 4]) -> Result<(), GuiClipRefusal> {
+            Ok(())
+        }
+
+        fn pop_clip(&mut self) -> Result<(), GuiClipRefusal> {
+            Ok(())
+        }
+    }
+
+    fn seam() -> Seam {
+        let theme = include_str!("../assets/ldlib2/lss/dusk.lss");
+        Seam::new(GameHost::fixture("ldlib2:lss/dusk.lss", theme), 1)
+    }
+
+    /// Draws the HUD or the screen, for which nothing may be missing.
+    #[track_caller]
+    fn drawn(seam: &mut Seam, is_hud: bool) -> Drawn {
+        let now = Instant::now();
+        let (window, input) = (seam.host.window(), FrameInput::default());
+        let frame = if is_hud {
+            seam.client.draw_huds(window, input, now)
+        } else {
+            seam.client.draw_screen(window, input, now, true).1
+        };
+        let mut drawn = Drawn::default();
+        seam.draw(&frame, &mut drawn);
+        assert_eq!(seam.missing, BTreeSet::new());
+        assert!(drawn.triangles > 100, "the theme was not found");
+        drawn
+    }
+
+    #[test]
+    fn what_is_done_on_the_screen_is_seen_on_the_hud() {
+        let mut seam = seam();
+        assert_eq!(
+            drawn(&mut seam, true).texts,
+            ["LDLib2 in Rust", "Volume: 0", "Press me", "Pressed 0 times"]
+        );
+        let line = "ldlib2_screen_test panel";
+        assert_eq!(seam.usages(), ["ldlib2_client reload_shader", line]);
+        let commands = seam.client.commands.clone();
+        assert_eq!(commands.run(&mut seam.client, line), Ok(String::new()));
+        drawn(&mut seam, false);
+        let screen = seam.client.screen().cloned().unwrap();
+        let find = |id| screen.find(id).unwrap();
+        let (slider, button) = (find("slider"), find("button"));
+        let along = slider.position() + slider.size() * Vec2::new(0.75, 0.5);
+        for at in [along, button.position() + button.size() / 2.0] {
+            screen.mouse_moved(at);
+            screen.mouse_pressed(at, 0);
+            screen.mouse_released(at, 0, Instant::now());
+        }
+        seam.client.tick(Instant::now());
+        let said = drawn(&mut seam, true).texts;
+        assert_eq!(said[3], "Pressed 1 times");
+        let volume: f32 = said[1].trim_start_matches("Volume: ").parse().unwrap();
+        assert!((volume - 75.0).abs() < 5.0, "{volume}");
+    }
+}

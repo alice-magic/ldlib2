@@ -1,0 +1,16 @@
+[package]
+name = "wasm-bindgen"
+description = "Stands in for wasm-bindgen where the host of the wasm is Minecraft and not a browser."
+# What the lock file has the real one at: `js-sys` asks for exactly this.
+version = "0.2.130"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+wasm-bindgen-macro = { path = "../wasm-bindgen-macro" }

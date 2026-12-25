@@ -4,6 +4,11 @@ version = "0.1.0"
 description = "Low Drag Lib2: UI, layout, synchronised data, node graphs and the in-game editor framework, as a Horizon mod."
 authors = ["lowdragmc", "Aomsin"]
 api = "0.2"
+license = "LGPL-3.0-only"
 side = "both"
 capabilities = ["registries"]
 ported_from = { id = "ldlib2", version = "2.2.52", license = "LGPL-3.0-only", url = "https://github.com/Low-Drag-MC/LDLib2" }
+
+[wasm]
+sha512 = "f416083e223d21b1e4198b9b20a1c2ed2adaed95e09638b53e395212dc3086e21a201685ada4cc6e72abf214d5b909e246d97de80ec4b156806d4c5fa8a469de"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

@@ -1,0 +1,11 @@
+[package]
+name = "wasm-bindgen-macro"
+description = "The attribute of the wasm-bindgen beside this."
+version = "0.2.130"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+proc-macro = true

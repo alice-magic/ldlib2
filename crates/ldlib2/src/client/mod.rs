@@ -138,6 +138,12 @@ pub trait ClientHost: Platform + Game + GuiHost + FontHost {
     fn stylesheet_files(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// `System.nanoTime`, for what is opened by a command and is handed no time. It has to be the clock of the
+    /// `now` that the methods of [`Client`] take. A wasm has no clock of its own, and [`Instant::now`] panics there.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// What to draw a UI with, in one frame.
@@ -379,7 +385,7 @@ impl Client {
             return false;
         };
         let root = make(self);
-        self.open_screen(UI::new(root, Vec::new()), Instant::now());
+        self.open_screen(UI::new(root, Vec::new()), self.host.now());
         true
     }
 
