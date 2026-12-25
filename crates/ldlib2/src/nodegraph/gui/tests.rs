@@ -1327,6 +1327,8 @@ mod drawing {
             DrawItem::Rounded { .. } => "rounded",
             DrawItem::Line { has_glow: true, .. } => "wire",
             DrawItem::Line { .. } => "line",
+            DrawItem::Picture { .. } => "picture",
+            DrawItem::Text { .. } => "text",
             DrawItem::Element { .. } => "element",
         };
         items.map(kind).collect()

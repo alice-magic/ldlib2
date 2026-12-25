@@ -107,14 +107,18 @@ impl GraphModel {
             let portal = self.nodes.get(key.node).and_then(|n| n.kind.portal());
             portal.map(|portal| portal.declaration)
         };
-        a.node != b.node
-            && a.direction != b.direction
-            && from.capacity() != PortCapacity::None
-            && to.capacity() != PortCapacity::None
-            && from.port_type == to.port_type
-            && !from.is_missing()
-            && (portal(a).is_none() || portal(a) != portal(b))
-            && self.can_assign(from, to)
+        a.node != b.node && (portal(a).is_none() || portal(a) != portal(b)) && self.fits(from, to)
+    }
+
+    /// The half of [`is_compatible_port`](Self::is_compatible_port) that only looks at the two ports. They
+    /// need not be in the graph: the library asks for a node nobody has made yet.
+    pub(in crate::nodegraph) fn fits(&self, a: &PortModel, b: &PortModel) -> bool {
+        a.key.direction != b.key.direction
+            && a.capacity() != PortCapacity::None
+            && b.capacity() != PortCapacity::None
+            && a.port_type == b.port_type
+            && !a.is_missing()
+            && self.can_assign(a, b)
     }
 
     /// `getPortsFitToConnectTo` — the ports of `node` that a wire from `port` could end at.

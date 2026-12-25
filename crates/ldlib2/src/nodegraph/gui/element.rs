@@ -21,9 +21,8 @@
 //!
 //! `FieldValueInspector` is a label next to the rows of a
 //! [`ConfiguratorGroup`](crate::configurator::core::ConfiguratorGroup), each hidden when it is empty, and
-//! `GraphInspector` is an inspector with a title. The rows are there, as
-//! [`ElementConfigurator`](crate::nodegraph::ElementConfigurator). The elements that show rows are not
-//! ported, and there is nothing else to either.
+//! `GraphInspector` is an inspector with a title. The rows are in [`inspect`](super::inspect), and an
+//! [`Inspector`](crate::gui::ui::elements::inspector::Inspector) shows them.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -68,6 +67,8 @@ pub struct GraphCanvas {
     own: RefCell<WeakUIElement>,
     /// Whether the style may be another than the view has.
     is_restyled: Cell<bool>,
+    /// Whether the nodes are laid out here.
+    has_nodes: bool,
 }
 
 impl GraphCanvas {
@@ -85,6 +86,16 @@ impl GraphCanvas {
             listeners: RefCell::default(),
             own: RefCell::default(),
             is_restyled: Cell::new(true),
+            has_nodes: false,
+        }
+    }
+
+    /// `createElementUI` — the same canvas, that lays its nodes out and draws them. Without this somebody else
+    /// does, and says how large they are in [`GraphView::measures`].
+    pub fn with_nodes(self) -> Self {
+        Self {
+            has_nodes: true,
+            ..self
         }
     }
 
@@ -112,7 +123,7 @@ impl GraphCanvas {
     }
 
     /// The same, for something the graph may refuse.
-    fn attempt<R>(
+    pub(super) fn attempt<R>(
         &self,
         run: impl FnOnce(&mut GraphView, &mut GraphModel) -> Result<R, CommandError>,
     ) -> Option<R> {
@@ -153,14 +164,17 @@ impl GraphCanvas {
         self.listeners.borrow_mut().push(Rc::new(listener));
     }
 
-    /// `drawContents` — draws all of it where the pose of `context` has the element. `element` draws a
-    /// node, a placemat or a note.
+    /// `drawContents` — draws all of it where the pose of `context` has the element. `element` draws whatever
+    /// is still a [`DrawItem::Element`]: nodes, unless they are laid out here, and what a preview leaves to it.
     pub fn draw<'a>(
         &self,
         context: &mut GuiContext<'a>,
         element: &mut dyn FnMut(&mut GuiContext<'a>, &DrawItem),
     ) {
-        let items = self.with(|view, graph| view.draw(graph));
+        let items = self.with(|view, graph| match self.has_nodes {
+            true => view.draw_all(graph, &self.kit),
+            false => view.draw(graph),
+        });
         paint(context, &items.unwrap_or_default(), element);
     }
 
@@ -175,6 +189,9 @@ impl GraphCanvas {
         self.with(|view, graph| {
             view.viewport.style = style.unwrap_or(view.viewport.style);
             view.viewport.gui_scale = gui_scale;
+            if self.has_nodes {
+                view.lay_out(graph, &self.kit);
+            }
             view.set_area(graph, area);
         });
     }
@@ -234,6 +251,11 @@ impl GraphCanvas {
         if self.attempt(|view, graph| view.double_click(graph, at, button)) == Some(true) {
             event.stop_propagation();
         }
+    }
+
+    fn on_tooltips(&self, event: &mut UIEvent) {
+        let tooltips = self.lend(|view, graph| view.tooltips(graph)).flatten();
+        event.tooltips = tooltips.or(event.tooltips.take());
     }
 
     fn on_key_down(&self, event: &mut UIEvent) {
@@ -297,7 +319,7 @@ impl Widget for GraphCanvas {
         element.set_focusable(true);
         element.style().set_overflow_visible(false);
         element.style().set(P::MAX_SCALE, 2.0_f32);
-        let listeners: [(EventKind, Handler); 13] = [
+        let listeners: [(EventKind, Handler); 14] = [
             (EventKind::MouseDown, Self::on_mouse_down),
             (EventKind::MouseMove, Self::on_mouse_move),
             (EventKind::DragSourceUpdate, Self::on_mouse_move),
@@ -305,6 +327,7 @@ impl Widget for GraphCanvas {
             (EventKind::MouseWheel, Self::on_wheel),
             (EventKind::DoubleClick, Self::on_double_click),
             (EventKind::KeyDown, Self::on_key_down),
+            (EventKind::HoverTooltips, Self::on_tooltips),
             (EventKind::ValidateCommand, Self::on_validate_command),
             (EventKind::ExecuteCommand, Self::on_execute_command),
             (EventKind::LayoutChanged, |own, _| own.follow()),

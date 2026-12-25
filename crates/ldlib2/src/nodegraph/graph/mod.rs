@@ -42,6 +42,7 @@ mod wires;
 
 pub use change::{ElementsByType, GraphChangeDescription, GraphLogger, LogEntry, LogLevel};
 pub use configure::ElementConfigurator;
+pub(in crate::nodegraph) use configure::value_row;
 pub use copy::PasteResult;
 
 use std::fmt;

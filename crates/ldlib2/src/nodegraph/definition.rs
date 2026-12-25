@@ -37,6 +37,12 @@ pub trait Node {
     /// `getDisplayName`.
     fn display_name(&self) -> String;
 
+    /// `NodeAttribute.group` — the folder of the library it is in: `math/vector`. Java reads it off an
+    /// annotation. Empty for none.
+    fn group(&self) -> &str {
+        ""
+    }
+
     /// `getNodeWidth` — the least it can be made.
     fn node_width(&self) -> f32 {
         0.0

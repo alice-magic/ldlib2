@@ -16,7 +16,7 @@ use crate::configurator::core::{
 };
 use crate::nodegraph::node::NodeKind;
 use crate::nodegraph::port::{PortDirection, PortKey, PortModel, PortOrientation};
-use crate::nodegraph::types::{Constant, TypeHandle};
+use crate::nodegraph::types::{Constant, TypeHandle, TypeHandles};
 
 /// A node or a variable, as something the configurator can edit. Anything else has no rows.
 ///
@@ -129,13 +129,13 @@ impl IConfigurable for ElementConfigurator {
             let name = row.configurable.label(&row.title);
             // Not borrowed from here on: an accessor may write to the row it is making.
             let graph = self.graph.borrow().graph.clone();
-            let types = graph.types();
-            let info = types.get(&row.data_type);
-            let accessor = info.and_then(|info| types.editors().find_by_type(&info.desc));
-            let configurator = match accessor {
-                Some(accessor) => accessor.create(&name, binding, &row.configurable),
-                None => Configurator::new(name, ConfiguratorKind::Blank),
-            };
+            let configurator = value_row(
+                graph.types(),
+                &row.data_type,
+                &name,
+                binding,
+                &row.configurable,
+            );
             father.add(Configurator {
                 tips: row.configurable.tips,
                 source_field: Some(row.field),
@@ -149,6 +149,22 @@ impl IConfigurable for ElementConfigurator {
         let variable = graph.variable(self.element).map(|v| v.name.clone());
         let name = variable.or_else(|| graph.title(self.element));
         name.unwrap_or_default()
+    }
+}
+
+/// The row for a value of `data_type`, by the accessor there is for that. Blank without one.
+pub(in crate::nodegraph) fn value_row(
+    types: &TypeHandles,
+    data_type: &TypeHandle,
+    name: &str,
+    binding: Binding,
+    configurable: &Configurable,
+) -> Configurator {
+    let info = types.get(data_type);
+    let accessor = info.and_then(|info| types.editors().find_by_type(&info.desc));
+    match accessor {
+        Some(accessor) => accessor.create(name, binding, configurable),
+        None => Configurator::new(name, ConfiguratorKind::Blank),
     }
 }
 

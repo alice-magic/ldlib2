@@ -3,9 +3,10 @@
 //!
 //! [`GraphView::draw`] is a list of what is on the canvas, the backmost first, in the coordinates of the
 //! screen. It has everything the canvas knows how to draw: the grid, the wires, the reroute points, the
-//! guides, the box of a selection. A node, a placemat or a note is a widget, and in the list as a
+//! guides, the box of a selection. A node, a placemat or a note is in the list as a
 //! [`DrawItem::Element`]: where it is, how large, in which detail and whether it is selected. Zoomed out
-//! to [`Block`](GraphViewLod::Block), a node is a box in its colour and no widget is asked.
+//! to [`Block`](GraphViewLod::Block), a node is a box in its colour and nobody is asked for more.
+//! [`GraphView::draw_all`] is the same list with what is on those in their place.
 //!
 //! [`paint`] hands the list to a [`GuiContext`], the renderer every UI is drawn with.
 //!
@@ -24,7 +25,7 @@
 //! - The colours along a wire go by its length. Java goes by the number of points, so one that is curved
 //!   at one end has most of the change there.
 
-use glam::{Vec2, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use uuid::Uuid;
 
 use super::area::Area;
@@ -43,10 +44,10 @@ use crate::nodegraph::wire::{WireReroutePointModel, WireSide};
 use crate::utils::ColorUtils;
 
 /// `ColorPattern`, as far as it is used here.
-const BLUE: i32 = 0xFF48_52FF_u32 as i32;
+pub(super) const BLUE: i32 = 0xFF48_52FF_u32 as i32;
 const LIGHT_BLUE: i32 = 0xFF44_AAFF_u32 as i32;
 const T_LIGHT_BLUE: i32 = 0x8844_AAFF_u32 as i32;
-const WHITE: i32 = -1;
+pub(super) const WHITE: i32 = -1;
 
 /// The body of a reroute point, its edge, and that of its dots.
 const POINT_BODY: i32 = 0xFF2B_2D30_u32 as i32;
@@ -108,6 +109,28 @@ pub enum DrawItem {
         /// Whether it fades out towards its edges.
         has_glow: bool,
     },
+    /// `drawTexture`, zoomed with all there is to it: the border of a sprite as well.
+    Picture {
+        /// Where.
+        area: Area,
+        /// How large a unit of the texture is.
+        scale: f32,
+        /// What.
+        texture: Texture,
+    },
+    /// `drawString` — one line.
+    Text {
+        /// What it says, translated.
+        text: String,
+        /// Its corner up left.
+        position: Vec2,
+        /// How high the line is.
+        size: f32,
+        /// ARGB.
+        color: i32,
+        /// `textShadow`.
+        has_shadow: bool,
+    },
     /// A node, a placemat or a note, for its widget to draw. A node draws its blocks and ports.
     Element {
         /// Which one.
@@ -123,6 +146,86 @@ pub enum DrawItem {
         /// `isHover`.
         is_hovered: bool,
     },
+}
+
+impl DrawItem {
+    /// The same, when what it is on has its corner at `origin` and is drawn that much larger.
+    pub fn placed(self, origin: Vec2, by: f32) -> Self {
+        let at = |place: Vec2| origin + place * by;
+        let around = |area: Area| Area {
+            min: at(area.min),
+            max: at(area.max),
+        };
+        match self {
+            Self::Fill { area, color } => Self::Fill {
+                area: around(area),
+                color,
+            },
+            Self::Border { area, color } => Self::Border {
+                area: around(area),
+                color,
+            },
+            Self::Rounded {
+                area,
+                radius,
+                stroke,
+                colors,
+            } => Self::Rounded {
+                area: around(area),
+                radius: radius * by,
+                stroke: stroke * by,
+                colors,
+            },
+            Self::Line {
+                points,
+                colors,
+                reach,
+                has_glow,
+            } => Self::Line {
+                points: points.into_iter().map(at).collect(),
+                colors,
+                reach: reach * by,
+                has_glow,
+            },
+            Self::Picture {
+                area,
+                scale,
+                texture,
+            } => Self::Picture {
+                area: around(area),
+                scale: scale * by,
+                texture,
+            },
+            Self::Text {
+                text,
+                position,
+                size,
+                color,
+                has_shadow,
+            } => Self::Text {
+                text,
+                position: at(position),
+                size: size * by,
+                color,
+                has_shadow,
+            },
+            Self::Element {
+                uid,
+                area,
+                scale,
+                lod,
+                is_selected,
+                is_hovered,
+            } => Self::Element {
+                uid,
+                area: around(area),
+                scale: scale * by,
+                lod,
+                is_selected,
+                is_hovered,
+            },
+        }
+    }
 }
 
 impl GraphView {
@@ -433,9 +536,47 @@ pub fn paint<'a>(
                 let reach = if *has_glow { reach * GLOW_CORE } else { *reach };
                 context.draw_mesh(Material::Fill, strip(points, *colors, reach));
             }
+            DrawItem::Picture {
+                area,
+                scale,
+                texture,
+            } => zoomed(context, area.min, *scale, |context| {
+                context.draw_texture(texture, Vec2::ZERO, area.size() / *scale);
+            }),
+            DrawItem::Text {
+                text,
+                position,
+                size,
+                color,
+                has_shadow,
+            } => {
+                let scale = size / context.host.line_height();
+                zoomed(context, *position, scale, |context| {
+                    context.draw_text(text, Vec2::ZERO, *color, *has_shadow);
+                });
+            }
             DrawItem::Element { .. } => element(context, item),
         }
     }
+}
+
+/// Draws something with its corner at `at`, that much larger. Nothing, when that is no size.
+fn zoomed<'a>(
+    context: &mut GuiContext<'a>,
+    at: Vec2,
+    scale: f32,
+    draw: impl FnOnce(&mut GuiContext<'a>),
+) {
+    if !(scale.is_finite() && scale > 0.0) {
+        return;
+    }
+    let pose = Mat4::from_translation(at.extend(0.0));
+    context.pose_stack().push();
+    context
+        .pose_stack()
+        .mul(pose * Mat4::from_scale(Vec3::new(scale, scale, 1.0)));
+    draw(context);
+    context.pose_stack().pop();
 }
 
 /// `RenderBufferUtils.drawColorLines` — a box along each piece, by itself, so that none is turned over
@@ -525,6 +666,46 @@ mod tests {
         assert_eq!(line[1][..2], [50.0, 48.0]);
         let red: Vec<_> = line.iter().map(|vertex| vertex[5]).collect();
         assert_eq!(red, [1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn text_and_pictures_are_zoomed_as_a_whole() {
+        let text = |size| DrawItem::Text {
+            text: "node".into(),
+            position: Vec2::new(10.0, 20.0),
+            size,
+            color: WHITE,
+            has_shadow: false,
+        };
+        let sprite = Texture::parse("sprite(a:b, 0, 0, 16, 16, 5, 5, 5, 5)").unwrap();
+        let picture = |scale| DrawItem::Picture {
+            area: Area::new(Vec2::splat(40.0), Vec2::splat(60.0)),
+            scale,
+            texture: sprite.clone(),
+        };
+        // Twice as high as the font, and a sprite in twice its size. No size is not drawn.
+        let items = [text(18.0), picture(2.0), text(0.0), picture(f32::NAN)];
+        let mut host = TestHost::default();
+        host.images.insert("a:b", crate::math::Size::of(16, 16));
+        let list = drawn(&host, FrameInput::default(), |context| {
+            paint(context, &items, &mut |_, _| {});
+        });
+        let [Step::Host(node), Step::Draw(batch)] = &list.steps[..] else {
+            panic!("{:?}", outline(&list));
+        };
+        let corner = node.pose.project_point3(Vec3::ZERO).truncate();
+        let far = node.pose.project_point3(Vec3::X).truncate();
+        assert_eq!((corner, far.x), (Vec2::new(10.0, 20.0), 12.0));
+        let across: Vec<_> = vertices(&list, batch, 1).concat();
+        let has = |x: f32| across.iter().any(|at| (at - x).abs() < 1e-3);
+        assert!(has(40.0) && has(100.0), "{across:?}");
+        assert!(has(50.0) && has(90.0), "its border as well: {across:?}");
+
+        let twice = text(9.0).placed(Vec2::ONE, 2.0).placed(Vec2::ONE, 2.0);
+        let DrawItem::Text { position, size, .. } = twice else {
+            panic!("{twice:?}");
+        };
+        assert_eq!((position, size), (Vec2::new(43.0, 83.0), 36.0));
     }
 
     #[test]

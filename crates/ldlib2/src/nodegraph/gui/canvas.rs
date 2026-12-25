@@ -9,9 +9,9 @@
 //!    maps from models to elements, one of dependencies between them, a pipeline of updates with a batch
 //!    mode, four layers, a change set, visitors, and the methods that create, register, add, remove and
 //!    look up. It is the larger part of the class, and all of it is gone. Wires, reroute points and
-//!    guides are worked out from the graph when they are asked for, see [`Scene`]. Nodes still are
-//!    widgets, and all that the canvas needs of those is in [`Measures`]. They are told what changed by
-//!    [`GraphView::take_refresh`].
+//!    guides are worked out from the graph when they are asked for, see [`Scene`], and nodes from what the
+//!    graph is now, see [`node`](super::node). All that the canvas needs of those is in [`Measures`]. Whoever
+//!    keeps something of a graph is told what changed by [`GraphView::take_refresh`].
 //! 2. **Building the frame around it**: buttons, tooltips, the panels, the footer with what is wrong. That
 //!    is a stylesheet and a tree of elements for whoever has the editor. The rules in there that decide
 //!    something are [`panels`](super::panels), [`menu`](super::menu) and [`GraphModel::diagnostics`].
@@ -68,6 +68,8 @@ use super::command::{
     Command, CommandError, Connection, LooseEnd, NewNode, NodeSource, Outcome, PortalCut,
 };
 use super::history::History;
+use super::node::{NodeLayout, NodeLook, ValuePlace};
+use super::node_preview::PreviewMaker;
 use super::preferences::Preferences;
 use super::scene::{Measures, PLACEMAT_TITLE_HEIGHT, Scene};
 use super::snap::{Reach, SnapGuide, SnapResult, SnapSettings, round_to, snap};
@@ -75,6 +77,7 @@ use super::viewport::Viewport;
 use super::wire::insert_index;
 use crate::gui::ui::elements::Game;
 use crate::gui::ui::elements::graph_view::GraphViewLod;
+use crate::gui::ui::util::{DragResize, ResizeHandle};
 use crate::gui::ui::widget::Modifiers;
 use crate::nodegraph::element::{Capabilities, ElementId};
 use crate::nodegraph::graph::{ElementRef, GraphChangeDescription, GraphModel};
@@ -145,6 +148,11 @@ pub enum Request {
     Rename(Uuid),
     /// `openColorPopup` — let the user pick a colour, for [`Command::SetColor`].
     PickColor(Uuid),
+    /// Let the user edit a value where it is, for [`GraphView::write_value`]. In Java its editor is a part of
+    /// the node.
+    EditValue(ValuePlace),
+    /// `GraphEditorView.enterSubgraph` — show the graph this node stands for.
+    Enter(Uuid),
     /// `notifyPasteSkipped` — say that these were left out.
     Skipped(Vec<String>),
     /// Say that something was not done, and why. Java writes a line into the log.
@@ -223,6 +231,13 @@ enum Gesture {
         /// How far they are now, and what that lines them up with.
         snapped: SnapResult,
     },
+    /// `isResizing` — an edge of a placemat.
+    Resize {
+        mat: Uuid,
+        drag: DragResize,
+        /// The box it has now.
+        area: Area,
+    },
     Wire(WireDrag),
 }
 
@@ -235,8 +250,13 @@ pub type CommandInterceptor = Rc<dyn Fn(&Command, &GraphModel) -> bool>;
 pub struct GraphView {
     /// `graphView` — which part of the canvas is seen.
     pub viewport: Viewport,
-    /// How large the nodes are. Whoever draws them keeps it up to date.
+    /// How large the nodes are. Whoever draws them keeps it up to date, which is
+    /// [`lay_out`](Self::lay_out) unless a host has nodes of its own.
     pub measures: Measures,
+    /// What the nodes look like.
+    pub node_look: NodeLook,
+    /// `onBuildNodePreview` — makes the previews of the nodes that have one.
+    pub previews: Option<PreviewMaker>,
     /// `currentPreferences`.
     pub preferences: Preferences,
     /// `CUSTOM_ID_TO_COLOR` — the colours of types that are not to have one of their own, see
@@ -251,6 +271,7 @@ pub struct GraphView {
     /// `addCommandListener` — told of every command that was done. The view and the graph are in use
     /// while they are called.
     pub listeners: Vec<CommandListener>,
+    pub(super) layouts: HashMap<Uuid, NodeLayout>,
     history: History,
     selection: Vec<Uuid>,
     /// `moveElementTop` — what was clicked on, the last of them last. They are before the others.
@@ -272,6 +293,9 @@ impl GraphView {
         Self {
             viewport: Viewport::default(),
             measures: Measures::default(),
+            node_look: NodeLook::default(),
+            previews: None,
+            layouts: HashMap::new(),
             preferences,
             type_colors: HashMap::new(),
             read_only: false,
@@ -413,6 +437,7 @@ impl GraphView {
                 elements.retain(is_there);
                 is_there(target)
             }
+            Gesture::Resize { mat, .. } => is_there(mat),
             Gesture::Wire(drag) => {
                 let point = drag.end.point.is_none_or(|(point, _)| is_there(&point));
                 point && graph.port(&drag.end.port).is_some()
@@ -434,10 +459,33 @@ impl GraphView {
             } => Some((elements.as_slice(), snapped.offset)),
             _ => None,
         };
+        let resizing = match &self.gesture {
+            Gesture::Resize { mat, area, .. } => Some((*mat, *area)),
+            _ => None,
+        };
         Scene {
             moving,
+            resizing,
             ..Scene::new(graph, &self.measures, self.preferences.wire_style)
         }
+    }
+
+    /// Where the pointer is on screen, when it is on the canvas.
+    pub fn pointer(&self) -> Option<Vec2> {
+        self.pointer
+    }
+
+    /// The block that is being dragged to another place, as [`block_drop`](Self::block_drop) has it.
+    pub(super) fn dragged_block(&self, graph: &GraphModel) -> Option<(usize, Area)> {
+        let (Gesture::Move { target, .. }, Some(press), Some(at)) =
+            (&self.gesture, self.pressed, self.pointer)
+        else {
+            return None;
+        };
+        let is_drag = !is_click(press.screen, at) && !self.read_only;
+        is_drag
+            .then(|| self.block_drop(graph, *target, at))
+            .flatten()
     }
 
     /// Puts the canvas there on screen. The first time there is something to see, all of it is shown.
@@ -669,7 +717,9 @@ impl GraphView {
         if button == LEFT {
             self.last_pressed = [hit.as_ref().map(Hit::element), self.last_pressed[0]];
         }
+        let edge = self.edge_at(graph, at).filter(|_| button == LEFT);
         self.gesture = match (button, hit) {
+            (LEFT, _) if edge.is_some() => self.grab_edge(graph, edge),
             (LEFT, Some(Hit::Port(port))) => self.pick_up(graph, LooseEnd::of_port(port)),
             (LEFT, Some(Hit::Dot(point, dot))) => {
                 let end = LooseEnd::of_point(graph, point, dot);
@@ -694,6 +744,20 @@ impl GraphView {
             canvas: self.viewport.to_canvas(at),
         });
         true
+    }
+
+    /// `onResizeMouseDown` — takes hold of an edge of a placemat.
+    fn grab_edge(&self, graph: &GraphModel, edge: Option<(Uuid, ResizeHandle)>) -> Gesture {
+        let area = edge.and_then(|(mat, _)| self.scene(graph).area(mat));
+        let Some(((mat, handle), area)) = edge.zip(area) else {
+            return Gesture::None;
+        };
+        let drag = DragResize {
+            start: area.min,
+            size: area.size(),
+            handle,
+        };
+        Gesture::Resize { mat, drag, area }
     }
 
     /// `handleMouseDown` of a `WireDragHelper`.
@@ -776,6 +840,15 @@ impl GraphView {
                     elements,
                     snapped,
                 };
+            }
+            Gesture::Resize { mat, drag, .. } => {
+                // One smaller than it can be made stays that until it is pulled.
+                let area = if is_click(press.screen, at) {
+                    Area::new(drag.start, drag.size)
+                } else {
+                    self.resized(&drag, moved)
+                };
+                self.gesture = Gesture::Resize { mat, drag, area };
             }
             Gesture::Wire(drag) => {
                 let target = self.wire_target(graph, &drag.end, at);
@@ -862,6 +935,7 @@ impl GraphView {
             return Ok(());
         };
         let region = self.region();
+        let dropped = self.dragged_block(graph);
         self.pressed = None;
         match std::mem::take(&mut self.gesture) {
             Gesture::Move {
@@ -872,9 +946,26 @@ impl GraphView {
             } => {
                 if is_click(press.screen, at) {
                     self.click(target, was_selected, modifiers);
+                    if !modifiers.ctrl {
+                        self.press_part(graph, target, at)?;
+                    }
+                } else if let Some((index, _)) = dropped {
+                    let block = target;
+                    self.dispatch(graph, Command::MoveBlock { block, index })?;
                 } else if !elements.is_empty() {
                     let offset = snapped.offset;
                     self.dispatch(graph, Command::Move { elements, offset })?;
+                }
+            }
+            Gesture::Resize { mat, drag, area } => {
+                // A press on the edge alone is no step to undo.
+                if area != Area::new(drag.start, drag.size) {
+                    let command = Command::Resize {
+                        element: mat,
+                        position: area.min,
+                        size: area.size(),
+                    };
+                    self.dispatch(graph, command)?;
                 }
             }
             Gesture::Region => {
@@ -953,8 +1044,9 @@ impl GraphView {
         }
     }
 
-    /// `onDoubleClick` of a wire — bends it there. False when there is no wire, or the first of the two
-    /// clicks was on something else: to the UI all of the canvas is one element.
+    /// `onDoubleClick` — bends a wire there, or lets the user rename what has its title there, or enters the
+    /// graph a node stands for. False when that is nothing, or the first of the two clicks was on something
+    /// else: to the UI all of the canvas is one element.
     pub fn double_click(
         &mut self,
         graph: &mut GraphModel,
@@ -962,11 +1054,13 @@ impl GraphView {
         button: i32,
     ) -> Result<bool, CommandError> {
         let hit = self.hit_test(graph, at).filter(|_| button == LEFT);
-        let wire = hit.map(|hit| hit.element());
-        let wire = wire.filter(|uid| graph.wire(*uid).is_some());
-        let Some(wire) = wire.filter(|wire| self.last_pressed == [Some(*wire); 2]) else {
+        let target = hit.map(|hit| hit.element());
+        let Some(wire) = target.filter(|target| self.last_pressed == [Some(*target); 2]) else {
             return Ok(false);
         };
+        if graph.wire(wire).is_none() {
+            return Ok(self.open_part(graph, wire, at));
+        }
         let command = self.bend(graph, wire, self.viewport.to_canvas(at));
         self.dispatch(graph, command)?;
         Ok(true)

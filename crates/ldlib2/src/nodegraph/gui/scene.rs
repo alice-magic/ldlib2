@@ -26,6 +26,8 @@ use crate::nodegraph::wire::WireReroutePointModel;
 
 /// `PlacematElement.TITLE_BAR_HEIGHT` — the part of a placemat it is held by.
 pub const PLACEMAT_TITLE_HEIGHT: f32 = 29.0;
+/// `StickyNoteElement.HEADER_HEIGHT` — what is left of a note that is collapsed.
+pub const NOTE_HEADER_HEIGHT: f32 = 14.0;
 
 /// What the layout of a node or a block came to.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -49,7 +51,7 @@ pub struct Measures {
 
 impl Measures {
     /// Of a node or a block. A placemat or a note is as large as the graph has it, unless this says
-    /// otherwise, as for a note that is collapsed.
+    /// otherwise.
     pub fn set_node(&mut self, uid: Uuid, measured: NodeBox) {
         self.nodes.insert(uid, measured);
     }
@@ -82,6 +84,8 @@ pub struct Scene<'a> {
     pub style: WireRouteStyle,
     /// What is being dragged, and how far it is from where the graph has it.
     pub moving: Option<(&'a [Uuid], Vec2)>,
+    /// The placemat an edge of is being dragged, and the box it has for now.
+    pub resizing: Option<(Uuid, Area)>,
 }
 
 impl<'a> Scene<'a> {
@@ -92,6 +96,7 @@ impl<'a> Scene<'a> {
             measures,
             style,
             moving: None,
+            resizing: None,
         }
     }
 
@@ -113,11 +118,19 @@ impl<'a> Scene<'a> {
                 (own + measured.offset, measured.size)
             }
             ElementRef::Placemat(mat) => {
+                if let Some((_, area)) = self.resizing.filter(|(resized, _)| *resized == uid) {
+                    return Some(area);
+                }
                 let size = measured.map_or(mat.size, |measured| measured.size);
                 (self.corner(uid)?, size)
             }
             ElementRef::StickyNote(note) => {
-                let size = measured.map_or(note.size, |measured| measured.size);
+                let own = if note.collapsed {
+                    note.size.with_y(NOTE_HEADER_HEIGHT)
+                } else {
+                    note.size
+                };
+                let size = measured.map_or(own, |measured| measured.size);
                 (self.corner(uid)?, size)
             }
             ElementRef::ReroutePoint(_) => (self.corner(uid)?, WireReroutePointModel::SIZE),
