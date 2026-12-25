@@ -35,9 +35,10 @@
 //!   scene graph. This one is flat, has a pivot, and may move by a percentage of an element whose
 //!   size is not known yet, so it becomes a [`Mat4`] only once it is.
 //! - A percentage is kept as written, `50.0` for `50%`, so that it prints back unchanged.
-//! - `TextureValue` built the texture. There is no texture package yet, so a [`Texture`] describes
-//!   one, and `built-in(ui-mc:RECT)` stays the reference it is. An unknown function is therefore a
-//!   reference too, where the Java, holding the list of providers, could tell it was a mistake.
+//! - `TextureValue` built the texture. A [`Texture`] describes one, which
+//!   [`gui::texture`](crate::gui::texture) draws, and `built-in(ui-mc:RECT)` stays the reference it is.
+//!   An unknown function is therefore a reference too, where the Java, holding the list of providers,
+//!   could tell it was a mistake.
 //! - `border(…)` with the wrong arguments fell through a missing `break` into `sprite(…)`. It is
 //!   malformed here. `rgb(…)` and `rgba(…)` work as a background, which their parentheses prevented.
 //! - `repeat(2, 1fr 2fr)` works as CSS writes it, besides Java's `repeat(2, 1fr, 2fr)`, and may name
@@ -424,7 +425,7 @@ fn color(text: &str) -> Option<i32> {
 }
 
 /// `ResourceLocation.tryParse(text).toString()`.
-fn identifier(text: &str) -> Option<String> {
+pub(crate) fn identifier(text: &str) -> Option<String> {
     let (namespace, path) = match text.split_once(':') {
         None | Some(("", _)) => ("minecraft", text.trim_start_matches(':')),
         Some(parts) => parts,
@@ -1521,7 +1522,7 @@ impl Texture {
     }
 
     /// `setColor`, which a group passes on to its members, given the colour there was.
-    fn recolor(&mut self, recolored: &impl Fn(i32) -> i32) {
+    pub(crate) fn recolor(&mut self, recolored: &impl Fn(i32) -> i32) {
         match &mut self.shape {
             TextureShape::Empty => {}
             TextureShape::Group(members) => {

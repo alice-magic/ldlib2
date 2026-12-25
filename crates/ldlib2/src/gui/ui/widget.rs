@@ -2140,7 +2140,7 @@ fn transform_point(pose: &Mat4, point: Vec2) -> Vec2 {
 }
 
 /// The box around a box after `pose`.
-fn project(pose: &Mat4, min: Vec2, max: Vec2) -> (Vec2, Vec2) {
+pub(super) fn project(pose: &Mat4, min: Vec2, max: Vec2) -> (Vec2, Vec2) {
     let corners = [min, Vec2::new(max.x, min.y), Vec2::new(min.x, max.y), max];
     let corners = corners.map(|corner| transform_point(pose, corner));
     let far = Vec2::INFINITY;
@@ -2150,7 +2150,7 @@ fn project(pose: &Mat4, min: Vec2, max: Vec2) -> (Vec2, Vec2) {
 }
 
 /// The pixels a box touches.
-fn outward(min: Vec2, max: Vec2) -> Rect {
+pub(super) fn outward(min: Vec2, max: Vec2) -> Rect {
     let (min, max) = (min.floor(), max.ceil());
     Rect::of_absolute(min.x as i32, min.y as i32, max.x as i32, max.y as i32)
 }
