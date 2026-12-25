@@ -14,4 +14,5 @@ pub mod gui;
 pub mod math;
 pub mod nodegraph;
 pub mod syncdata;
+pub mod uitest;
 pub mod utils;
