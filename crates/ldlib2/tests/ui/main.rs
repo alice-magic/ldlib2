@@ -33,9 +33,9 @@
 //! - **`UIRenderBenchScenario`**, which measures and asserts nothing.
 //! - **The world.** `TestScene` and what is in `TestSlots`, `TestMenuDoc` and `TestSync` of a player: which
 //!   items may be taken from a slot or put there, a hand that fills a tank, a chest that is drawn open.
-//! - **`gui.sync`**, which is not ported: the RPC events and messages of `TestSync` and what of `TestMenuDoc`
-//!   and `TestSyncHooks` goes between two sides. They would have caught a value that is sent to the wrong one,
-//!   or twice.
+//! - **`gui.sync`**, which is tested where it is, in `src/gui/sync`, on two UIs with bytes between them: the RPC
+//!   events and messages of `TestSync`, and what of `TestMenuDoc` and `TestSyncHooks` goes between two sides. That
+//!   a value is sent to the wrong one, or twice, is caught there. There is one side here.
 //! - **Windows of the system**: that one opens, is pinned, and is where it was when it is opened again. The
 //!   last is `DebuggerWindowState`, tested where it is.
 //! - `TestEditor`, `TestSceneEditor` and `TestGraphToolkit` only open an editor, which has tests of its own.

@@ -569,7 +569,9 @@ fn number(pos: BlockPos) -> Placed<Number> {
 }
 
 /// The menu of `TestBlockEntity` on one client: a number, and a button that has the server add one to it.
-/// What is a data binding in Java is a call of the block, there being no `gui.sync`.
+/// The number is a data binding in Java, and the button an event of `gui.sync`. Here the label asks the block of
+/// its own side and the button calls that of the other, for it is the block's sync this is about.
+/// [`ldlib2::gui::sync`] is tested where it is.
 fn open_menu(
     t: &mut TestContext,
     world: &Rc<World<Number>>,

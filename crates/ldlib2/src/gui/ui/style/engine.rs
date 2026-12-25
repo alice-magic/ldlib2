@@ -9,7 +9,7 @@
 //!
 //! | Java | Rust | Why |
 //! |---|---|---|
-//! | `UIElement` | [`StyleElement`] | the widget tree is not ported, and this is all of it that is used here |
+//! | `UIElement` | [`StyleElement`] | all of it that is used here. The [widget tree](crate::gui::ui::widget) is one, and a test makes a smaller one |
 //! | `StyleSelector` and `SelectorType` | [`StyleSelector`] with a [`SelectorType`] that has the name in it | no `Either` to unwrap |
 //! | `StyleValue<T>`, computed on demand | [`Declaration`], computed when parsed | |
 //! | `StyleChangeListener<T>`, one list per property | a [`StyleChangeListener`] on the bag, which is one element's | a property is not global here |

@@ -2,8 +2,8 @@
 //! what `SelectorInitialValueScenario`, `ContainerInputScenario` and `SnakeHudScenario` do to them.
 //!
 //! In Java most of them are menus: there is one on the server as well, and `DataBindingBuilder` keeps the
-//! two the same. That is `gui.sync`, which is not ported, so where a value came from the server it comes from
-//! [`bind_source`] here.
+//! two the same. These are about what the widgets make of a value and not of how it gets there, so where it
+//! came from the server it comes from [`bind_source`] here. The way is [`ldlib2::gui::sync`]'s, and tested there.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;

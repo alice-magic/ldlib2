@@ -42,8 +42,8 @@
 //!
 //! `SyncHookScenario` is in the package `test.uitest`, and about `gui.sync`: whether each hook of a
 //! `DataBindingBuilder` runs on its side, and whether a value that is only for the server is left out of the
-//! first packet, for all that comes after it is misread otherwise. There is no `gui.sync` here for it to be
-//! about.
+//! first packet, for all that comes after it is misread otherwise. Both are asked where that package is
+//! tested, in [`ldlib2::gui::sync`], for it takes a UI and no block.
 
 mod changes;
 mod machine;

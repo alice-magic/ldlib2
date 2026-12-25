@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::thread;
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use glam::Vec2;
@@ -30,6 +30,9 @@ use ldlib2::utils::search::ResultSink;
 use serde_json::{Value, json};
 
 use crate::{drawn, of, pass, value};
+
+/// How long nothing is heard of a thread that is taken to hang. It is not waited for otherwise.
+const HANG: Duration = Duration::from_secs(60);
 
 /// `addExample`, in its order. What a file cannot say is in [`finish`].
 const EXAMPLES: [(&str, &str); 21] = [
@@ -121,6 +124,23 @@ fn first<W: Widget>(root: &UIElement) -> Option<UIElement> {
         .find(|element| element.widget::<W>().is_some())
 }
 
+/// The search over the blocks. `is_done` is told of every word it is through with, on the thread it runs on.
+fn block_search(is_done: impl Fn(&str) + Send + Sync + 'static) -> ConfigSearch {
+    const BLOCKS: [&str; 3] = ["minecraft:stone", "minecraft:sandstone", "minecraft:dirt"];
+    let search = move |word: &str, sink: &ResultSink<'_, Value>| {
+        let wanted = word.to_lowercase();
+        for block in BLOCKS.iter().filter(|block| block.contains(&wanted)) {
+            sink.accept(json!(block));
+        }
+        is_done(word);
+    };
+    ConfigSearch {
+        search: Arc::new(search),
+        default: json!("minecraft:stone"),
+        result_text: Rc::new(|block| block.as_str().unwrap_or_default().to_owned()),
+    }
+}
+
 /// The part of an example that is an object and no attribute.
 fn finish(name: &str, example: &UIElement) {
     let tag =
@@ -151,21 +171,8 @@ fn finish(name: &str, example: &UIElement) {
             list.expand_if(&root, &|_| true);
         }
         "search-component" => {
-            let blocks = ["minecraft:stone", "minecraft:sandstone", "minecraft:dirt"];
-            let search = move |word: &str, sink: &ResultSink<'_, Value>| {
-                for block in blocks
-                    .iter()
-                    .filter(|block| block.contains(&word.to_lowercase()))
-                {
-                    sink.accept(json!(block));
-                }
-            };
             let component = first::<Selector>(example).unwrap();
-            of::<Selector>(&component).set_search(ConfigSearch {
-                search: Arc::new(search),
-                default: json!("minecraft:stone"),
-                result_text: Rc::new(|block| block.as_str().unwrap_or_default().to_owned()),
-            });
+            of::<Selector>(&component).set_search(block_search(|_| {}));
         }
         _ => {}
     }
@@ -313,13 +320,21 @@ fn the_examples_show_what_they_are_about() {
         );
 
         let search = show(t, "search-component")?.children().remove(0);
+        // It searches on a thread, of which the clock of the harness knows nothing: however many frames go by,
+        // the machine may not have started it. So the thread says when it is through, and the frames wait.
+        let (say, searched) = channel();
+        of::<Selector>(&search).set_search(block_search(move |word| {
+            let _ = say.send(word.to_owned());
+        }));
         t.click(&search)?;
         t.type_text("stone")?;
-        t.wait_until("both are found", |_| {
-            // It searches on a thread, which the clock of the harness does not wait for.
-            thread::sleep(Duration::from_millis(1));
-            of::<Selector>(&search).candidates().len() == 2
-        })?;
+        let is_through = || {
+            searched
+                .recv_timeout(HANG)
+                .is_ok_and(|word| word == "stone")
+        };
+        t.require("it searches", (0..=5).any(|_| is_through()))?;
+        t.wait_ticks(1)?;
         t.check_equals(
             "stones",
             json!(["minecraft:stone", "minecraft:sandstone"]),
