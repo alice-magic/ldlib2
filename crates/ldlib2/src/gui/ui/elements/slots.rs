@@ -1,0 +1,148 @@
+//! `elements.inventory.InventorySlots` — the player's inventory: three rows of nine, and the hotbar.
+//!
+//! What a slot is, an `ItemSlot`, is in the other half of this package, and what is in it is the game's.
+//! So each is made by [`InventorySlots::set_slot`]'s closure, given its number in the inventory. In Java
+//! that is `slot.bind(new Slot(inventory, index))` when the element enters a UI with a player. Until
+//! then a slot is a box of its size that says it is one of the player's.
+
+use std::cell::RefCell;
+
+use taffy::{AlignContent, FlexDirection};
+
+use super::super::style::properties::PropertyRegistry as P;
+use super::super::widget::{UIElement, Widget};
+use super::Toolkit;
+
+/// How many slots are in a row.
+const COLUMNS: usize = 9;
+/// How many rows there are besides the hotbar.
+const ROWS: usize = 3;
+/// How large a slot is, with its border.
+const SLOT_SIZE: f32 = 18.0;
+
+/// `InventorySlots`.
+pub struct InventorySlots {
+    kit: Toolkit,
+    /// `rows`, from the top.
+    pub rows: [UIElement; ROWS],
+    /// `hotbar`.
+    pub hotbar: UIElement,
+    /// By their number: the hotbar, and then the rows.
+    slots: RefCell<Vec<UIElement>>,
+}
+
+impl InventorySlots {
+    /// `new InventorySlots()`.
+    pub fn new(kit: &Toolkit) -> Self {
+        let row = || {
+            let row = kit.part("__inventory_row__");
+            let layout = row.layout();
+            layout.flex_direction(FlexDirection::Row);
+            layout.justify_content(Some(AlignContent::Center));
+            row
+        };
+        let hotbar = row();
+        hotbar.add_class("__inventory_hotbar__");
+        hotbar.layout().margin_top(5.0);
+        let slots = Self {
+            kit: kit.clone(),
+            rows: std::array::from_fn(|_| row()),
+            hotbar,
+            slots: RefCell::default(),
+        };
+        let kit = kit.clone();
+        slots.set_slot(move |_| {
+            let slot = kit.element(super::Plain);
+            slot.layout().width(SLOT_SIZE).height(SLOT_SIZE);
+            slot
+        });
+        slots
+    }
+
+    /// `bind` — has `make` make every slot anew. Each gets the id `inventory_0` and so on, and the
+    /// property `is-player-slot`.
+    pub fn set_slot(&self, make: impl Fn(usize) -> UIElement) -> &Self {
+        for row in self.rows.iter().chain([&self.hotbar]) {
+            row.clear_children();
+        }
+        let slots = (0..COLUMNS * (ROWS + 1)).map(|index| {
+            let slot = make(index);
+            slot.set_id(&format!("inventory_{index}"));
+            slot.style().set(P::IS_PLAYER_SLOT, true);
+            let row = match index / COLUMNS {
+                0 => &self.hotbar,
+                row => &self.rows[row - 1],
+            };
+            row.add_child(&slot);
+            slot.mark_as_internal();
+            slot
+        });
+        let slots = slots.collect();
+        self.slots.replace(slots);
+        self
+    }
+
+    /// `apply` — every slot, by its number in the inventory.
+    pub fn slots(&self) -> Vec<UIElement> {
+        self.slots.borrow().clone()
+    }
+}
+
+impl Widget for InventorySlots {
+    fn element_name(&self) -> &str {
+        "inventory-slots"
+    }
+
+    fn init(&self, element: &UIElement) {
+        let inventory = self.kit.part("__inventory_main__");
+        for row in &self.rows {
+            inventory.add_child(row);
+        }
+        element.add_child(&inventory);
+        element.add_child(&self.hotbar);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ReadStyle;
+    use super::super::fixture::{Bench, of};
+    use super::*;
+    use crate::gui::ui::widget::fixture::restyle;
+    use glam::Vec2;
+
+    #[test]
+    fn the_hotbar_is_first_and_at_the_bottom() {
+        let bench = Bench::new();
+        let element = bench.load("<inventory-slots/>");
+        restyle(&element, "width: 162");
+        let ui = bench.show(&element);
+        let slots = of::<InventorySlots>(&element).slots();
+        assert_eq!(slots.len(), 36);
+        let place = |index: usize| {
+            let slot = element.find(&format!("inventory_{index}")).unwrap();
+            assert_eq!(slot, slots[index]);
+            assert!(slot.flag(P::IS_PLAYER_SLOT));
+            slot.position()
+        };
+        assert_eq!(place(9), Vec2::ZERO);
+        assert_eq!(place(17), Vec2::new(144.0, 0.0));
+        assert_eq!(place(35), Vec2::new(144.0, 36.0));
+        assert_eq!(place(0), Vec2::new(0.0, 59.0));
+
+        let own = of::<InventorySlots>(&element);
+        own.set_slot(|index| {
+            let slot = bench.kit.element("", "width: 10; height: 10");
+            slot.add_class(if index < 9 { "quick" } else { "stored" });
+            slot
+        });
+        ui.settle();
+        assert_eq!(element.select(".quick").len(), 9);
+        assert_eq!(own.hotbar.children(), own.slots()[..9]);
+        assert_eq!(
+            own.slots()[9].position(),
+            Vec2::new(36.0, 0.0),
+            "in the middle"
+        );
+    }
+}

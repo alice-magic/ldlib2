@@ -1,0 +1,681 @@
+//! `gui.ui.elements`, the first half — controls, scrollers and text.
+//!
+//! # How it is split
+//!
+//! By what the classes share, and not one file for each. Java repeats itself across siblings that have
+//! no common base, and such siblings are one struct here, with a constructor for each name:
+//!
+//! | File | Java | One struct for |
+//! |---|---|---|
+//! | [`controls`] | `Button`, `Switch`, `Toggle`, `ToggleGroupElement`, `BindableValue` | |
+//! | [`range`] | `Slider`, `Scroller`, `ProgressBar` | the first two, both ways: [`RangeBar`](range::RangeBar) |
+//! | [`scroll`] | `ScrollerView`, `VirtualScrollerView`, `VirtualHeightIndex` | both views |
+//! | [`container`] | `Tab`, `TabView`, `SplitView` | the split view, both ways |
+//! | [`selector`] | `Selector`, `SearchComponent` | both |
+//! | [`text`] | `TextElement`, `Label`, `LocalizedNumberText` | the first two |
+//! | [`edit`] | what `TextField` and `TextArea` each do to their text | |
+//! | [`text_field`] | `TextField`, `TagField` | |
+//! | [`text_area`] | `TextArea`, `CodeEditor` | both |
+//! | [`code`] | the rest of `codeeditor` | |
+//! | [`slots`] | `InventorySlots` | |
+//! | [`keywords`] | the enums of `gui.ui.data` that these read | |
+//!
+//! Every struct is a [`Widget`], used as `widget.rs` has it: [`Toolkit::element`] puts one into an
+//! element, and [`UIElement::widget`] gives it back. The parts Java has as `public final` fields are
+//! fields here too, each an element that can be styled.
+//!
+//! # The game
+//!
+//! [`Game`] is all that these ask of it: how wide a text is, what a key is translated to, the
+//! clipboard, and to play a sound. `()` is a game with none of that, which is what a server is.
+//!
+//! # Binding
+//!
+//! `BindableUIElement` is a base class with a list of listeners. Here it is a field, [`Bound`], and the
+//! trait [`Bindable`], for code that takes any such widget: [`bind_source`] is the only one. The
+//! configurator does not cover it, for a [`Binding`] is asked for a value and never tells of one.
+//! `IObserver` is a listener, and what it had besides, being told of ticks, is one for
+//! [`EventKind::Tick`]. `IDataProvider` is `gui.sync`, except for the one over a supplier.
+//!
+//! # No builders
+//!
+//! The `.dsl.kt` files have a `Spec` for every class, with a nullable field for every setter, and a
+//! `build` that calls those that were set. That is worth it where a constructor cannot be followed by
+//! an expression. The setters here return `&Self` and chain, and a struct literal is out of the question
+//! for a struct that holds its own elements, so there is nothing left for a builder to do. What is
+//! declared and not coded is XML.
+//!
+//! # Drawing
+//!
+//! Is the renderer's. Where Java's `draw` methods decide something first, that is a method that returns
+//! it: [`Button::texture`](controls::Button::texture), [`TextElement::drawn`](text::TextElement::drawn),
+//! [`TextField::view`](text_field::TextField::view). Carets blink there, half a second on and half off.
+
+pub mod code;
+pub mod container;
+pub mod controls;
+pub mod edit;
+pub mod keywords;
+pub mod range;
+pub mod scroll;
+pub mod selector;
+mod skin;
+pub mod slots;
+pub mod text;
+pub mod text_area;
+pub mod text_field;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, from_value, to_value};
+use taffy::Display;
+
+use super::style::engine::StyleChange;
+use super::style::properties::{PropertyId, PropertyRegistry};
+use super::style::values::{StyleKeyword, StyleValue, Texture};
+use super::util::UISound;
+use super::widget::{ElementRegistry, EventKind, Plain, UIElement, UIEvent, WeakUIElement, Widget};
+use crate::configurator::accessors::{IConfiguratorAccessor, ValueAccessor};
+use crate::configurator::core::{Binding, Configurable, Configurator, Editor};
+use crate::syncdata::Subscription;
+use crate::utils::data::CompoundTag;
+use crate::utils::text::Localization;
+use crate::utils::xml::TextStyle;
+use keywords::Axis;
+
+// ---- the game ----
+
+/// What the elements ask of the game. Each method has an answer for when there is none.
+pub trait Game {
+    /// `Font.lineHeight` — the size at which [`Self::text_width`] measures.
+    fn line_height(&self) -> f32 {
+        9.0
+    }
+
+    /// `Font.getSplitter().stringWidth` — how wide a text without line breaks is, at the font's own
+    /// size. The width of a text is taken to be the sum of the widths of its characters.
+    fn text_width(&self, _text: &str, _style: &TextStyle) -> f32 {
+        0.0
+    }
+
+    /// `I18n`.
+    fn localization(&self) -> Rc<Localization> {
+        Rc::default()
+    }
+
+    /// `DecimalFormatSymbols.getDecimalSeparator` — what the user writes in 1.5.
+    fn decimal_separator(&self) -> char {
+        '.'
+    }
+
+    /// `keyboardHandler.getClipboard`.
+    fn clipboard(&self) -> String {
+        String::new()
+    }
+
+    /// `ClipboardManager.copyDirect`.
+    fn set_clipboard(&self, _text: &str) {}
+
+    /// `UISoundUtils.playSound`.
+    fn play_sound(&self, _sound: UISound) {}
+}
+
+/// No game at all, or a server.
+impl Game for () {}
+
+/// What it takes to make an element: the properties it can have, and the game it is in. A widget keeps
+/// a copy, to make its parts with.
+#[derive(Clone)]
+pub struct Toolkit {
+    /// The same that the [`ElementRegistry`] has.
+    pub properties: Rc<PropertyRegistry>,
+    /// The game.
+    pub game: Rc<dyn Game>,
+}
+
+impl Toolkit {
+    /// For elements with these properties.
+    pub fn new(properties: &Rc<PropertyRegistry>, game: impl Game + 'static) -> Self {
+        Self {
+            properties: Rc::clone(properties),
+            game: Rc::new(game),
+        }
+    }
+
+    /// `new SomeElement()`.
+    pub fn element(&self, widget: impl Widget) -> UIElement {
+        UIElement::new(&self.properties, widget)
+    }
+
+    /// `new UIElement()`, for a part that stylesheets know by a class.
+    fn part(&self, class: &str) -> UIElement {
+        let part = self.element(Plain);
+        part.add_class(class);
+        part
+    }
+
+    /// `@LDLRegister` — makes every element of this package known to files. False when a name was taken.
+    pub fn register(&self, elements: &mut ElementRegistry) -> bool {
+        use container::{SplitView, Tab, TabView};
+        use controls::{BindableValue, Button, Switch, Toggle, ToggleGroupElement};
+        use range::{ProgressBar, RangeBar};
+        use scroll::ScrollerView;
+        use selector::Selector;
+        use text::TextElement;
+        use text_area::TextArea;
+        use text_field::{TagField, TextField};
+
+        let mut are_new = true;
+        macro_rules! add {
+            ($($make:expr),* $(,)?) => {$({
+                let kit = self.clone();
+                are_new &= elements.register(move || $make(&kit));
+            })*};
+        }
+        add![
+            Button::new,
+            Switch::new,
+            Toggle::new,
+            ProgressBar::new,
+            ScrollerView::new,
+            ScrollerView::virtual_rows,
+            Tab::new,
+            TabView::new,
+            Selector::new,
+            Selector::search,
+            TextElement::new,
+            TextElement::label,
+            TextField::new,
+            TagField::new,
+            TextArea::new,
+            TextArea::code_editor,
+            slots::InventorySlots::new,
+        ];
+        for axis in Axis::BOTH {
+            add![
+                |kit: &_| RangeBar::slider(kit, axis),
+                |kit: &_| RangeBar::scroller(kit, axis),
+                |kit: &_| SplitView::new(kit, axis),
+            ];
+        }
+        are_new &= elements.register(ToggleGroupElement::default);
+        are_new &= elements.register(BindableValue::default);
+        are_new
+    }
+}
+
+// ---- values ----
+
+type Listener<T> = Rc<dyn Fn(&T)>;
+type Listeners<T> = Rc<RefCell<Vec<(u64, Listener<T>)>>>;
+
+/// `BindableUIElement<T>` — a value, and who wants to know when it changes.
+pub struct Bound<T> {
+    value: RefCell<T>,
+    listeners: Listeners<T>,
+    next: Cell<u64>,
+}
+
+impl<T: Default> Default for Bound<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T> Bound<T> {
+    /// One that is `value` at first.
+    pub fn new(value: T) -> Self {
+        Self {
+            value: RefCell::new(value),
+            listeners: Rc::default(),
+            next: Cell::new(0),
+        }
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Bound<T> {
+    /// `getValue`.
+    pub fn get(&self) -> T {
+        self.value.borrow().clone()
+    }
+
+    /// Changes it without telling anyone, for the widget to follow first. False when it is that already.
+    pub fn replace(&self, value: T) -> bool {
+        let is_new = *self.value.borrow() != value;
+        if is_new {
+            self.value.replace(value);
+        }
+        is_new
+    }
+
+    /// `notifyListeners`, the first of them first. One may change the value again.
+    pub fn notify(&self) {
+        let value = self.get();
+        let listeners = self.listeners.borrow().clone();
+        listeners.iter().for_each(|(_, listener)| listener(&value));
+    }
+
+    /// `registerValueListener`. Unsubscribing removes it, and dropping the subscription does not.
+    pub fn on_change(&self, listener: impl Fn(&T) + 'static) -> Subscription {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        self.listeners.borrow_mut().push((id, Rc::new(listener)));
+        let listeners = Rc::downgrade(&self.listeners);
+        Subscription::new(move || {
+            let Some(listeners) = listeners.upgrade() else {
+                return;
+            };
+            let at = listeners
+                .borrow()
+                .iter()
+                .position(|(other, _)| *other == id);
+            // Dropped after the borrow, for what it holds may do anything when it goes.
+            let _removed = at.map(|at| listeners.borrow_mut().remove(at));
+        })
+    }
+}
+
+/// `IBindable<T>`, `IObservable<T>` and `IDataConsumer<T>` — a widget with a value.
+pub trait Bindable: Widget {
+    /// `T`.
+    type Value: Clone + PartialEq + 'static;
+
+    /// Where the value is.
+    fn bound(&self) -> &Bound<Self::Value>;
+
+    /// `setValue(value, notify)`. What is out of range is brought into it, and the value there is
+    /// already does nothing.
+    fn set_value(&self, value: Self::Value, notify: bool);
+
+    /// `getValue`.
+    fn value(&self) -> Self::Value {
+        self.bound().get()
+    }
+
+    /// [`Bound::on_change`].
+    fn on_change(&self, listener: impl Fn(&Self::Value) + 'static) -> Subscription {
+        self.bound().on_change(listener)
+    }
+}
+
+/// `bindDataSource(SupplierDataSource.of(supplier))` — makes the widget show what `supplier` gives, now
+/// and whenever that is something else in a tick. What a user does to the widget meanwhile stands.
+/// `None` when `element` is not a `W`.
+pub fn bind_source<W: Bindable>(
+    element: &UIElement,
+    supplier: impl Fn() -> W::Value + 'static,
+) -> Option<Subscription> {
+    let first = supplier();
+    element.widget::<W>()?.set_value(first.clone(), true);
+    let last = RefCell::new(first);
+    Some(element.on(EventKind::Tick, move |event| {
+        let next = supplier();
+        let is_new = *last.borrow() != next;
+        if let Some(widget) = event.current.widget::<W>().filter(|_| is_new) {
+            last.replace(next.clone());
+            widget.set_value(next, true);
+        }
+    }))
+}
+
+// ---- what the widgets are made with ----
+
+/// The element a widget is in, which owns it.
+#[derive(Default)]
+struct Own(RefCell<WeakUIElement>);
+
+impl Own {
+    fn set(&self, element: &UIElement) {
+        self.0.replace(element.downgrade());
+    }
+
+    /// `None` until [`Widget::init`].
+    fn get(&self) -> Option<UIElement> {
+        self.0.borrow().upgrade()
+    }
+}
+
+/// A listener on `source` that is a method of `owner`'s widget, and holds `owner` weakly.
+fn method<W: Widget>(
+    owner: &UIElement,
+    run: impl Fn(&W, &mut UIEvent) + 'static,
+) -> impl Fn(&mut UIEvent) + 'static {
+    let owner = owner.downgrade();
+    move |event| {
+        if let Some(owner) = owner.upgrade()
+            && let Some(widget) = owner.widget::<W>()
+        {
+            run(widget, event);
+        }
+    }
+}
+
+/// `property.addListener` — runs `changed` when the engine has another value for one of `ids`.
+fn watch<W: Widget>(element: &UIElement, ids: &'static [PropertyId], changed: fn(&W)) {
+    let owner = element.downgrade();
+    element.style_bag().add_listener(move |change| {
+        if let StyleChange::Computed { property, .. } = change
+            && ids.contains(&property)
+            && let Some(owner) = owner.upgrade()
+            && let Some(widget) = owner.widget::<W>()
+        {
+            changed(widget);
+        }
+    });
+}
+
+/// `setDisplay`.
+fn set_displayed(element: &UIElement, is_displayed: bool) {
+    let display = if is_displayed {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    element.layout().display(display);
+}
+
+/// `Style.getValueImmediate` of each type: what a style says as of now, even before the engine has run.
+/// A property of another type is the zero of this one.
+pub trait ReadStyle {
+    /// The value itself.
+    fn read(&self, id: PropertyId) -> Option<StyleValue>;
+
+    /// Of a `float` property.
+    fn float(&self, id: PropertyId) -> f32 {
+        match self.read(id) {
+            Some(StyleValue::Float(value)) => value,
+            _ => 0.0,
+        }
+    }
+
+    /// Of an `int` or a colour.
+    fn int(&self, id: PropertyId) -> i32 {
+        match self.read(id) {
+            Some(StyleValue::Int(value) | StyleValue::Color(value)) => value,
+            _ => 0,
+        }
+    }
+
+    /// Of a `boolean`.
+    fn flag(&self, id: PropertyId) -> bool {
+        self.read(id) == Some(StyleValue::Bool(true))
+    }
+
+    /// Of a texture.
+    fn texture(&self, id: PropertyId) -> Texture {
+        match self.read(id) {
+            Some(StyleValue::Texture(value)) => value,
+            _ => Texture::default(),
+        }
+    }
+
+    /// Of a component or an id.
+    fn text(&self, id: PropertyId) -> String {
+        match self.read(id) {
+            Some(StyleValue::Text(value) | StyleValue::Identifier(value)) => value,
+            _ => String::new(),
+        }
+    }
+
+    /// Of an enum. The first constant for a property of another.
+    fn keyword<T: StyleKeyword>(&self, id: PropertyId) -> T {
+        let keyword = match self.read(id) {
+            Some(StyleValue::Keyword(name)) => T::from_keyword(name),
+            _ => None,
+        };
+        keyword.unwrap_or(T::VALUES[0])
+    }
+}
+
+impl ReadStyle for UIElement {
+    fn read(&self, id: PropertyId) -> Option<StyleValue> {
+        self.style_bag().get_immediate(id)
+    }
+}
+
+// ---- files and the inspector ----
+
+/// A `@Configurable` field of `W`: a row that reads and writes it. `default` is what a new one has.
+fn row<W: Widget, T: Serialize + DeserializeOwned + 'static>(
+    element: &UIElement,
+    (name, editor): (&str, Editor),
+    default: T,
+    get: impl Fn(&W) -> T + 'static,
+    set: impl Fn(&W, T) + 'static,
+) -> Configurator {
+    let json = |value: T| to_value(value).unwrap_or_default();
+    let (read, write) = (element.clone(), element.clone());
+    let binding = Binding::new(
+        move || read.widget::<W>().map_or(Value::Null, |own| json(get(own))),
+        move |value| {
+            if let (Some(own), Ok(value)) = (write.widget::<W>(), from_value(value)) {
+                set(own, value);
+            }
+        },
+    );
+    ValueAccessor::widget(json(default), editor).create(name, binding, &Configurable::default())
+}
+
+/// A saved boolean. NBT has none, so a number that is not zero counts as true.
+fn saved_flag(saved: &CompoundTag, name: &str) -> bool {
+    let value = saved.get(name);
+    let number = value.and_then(Value::as_f64);
+    value
+        .and_then(Value::as_bool)
+        .unwrap_or(number.unwrap_or(0.0) != 0.0)
+}
+
+/// A saved string.
+fn saved_text<'a>(saved: &'a CompoundTag, name: &str) -> &'a str {
+    saved.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Elements to try things on, for the tests of this package.
+#[cfg(test)]
+mod fixture {
+    use std::time::Instant;
+
+    use glam::Vec2;
+
+    use super::super::widget::{Modifiers, ModularUI, fixture::Kit};
+    use super::*;
+
+    /// A font whose every character is six wide, and seven when bold.
+    #[derive(Clone, Default)]
+    pub struct TestGame {
+        pub clipboard: Rc<RefCell<String>>,
+        pub sounds: Rc<Cell<usize>>,
+        pub comma: bool,
+        pub lang: Rc<Localization>,
+    }
+
+    impl Game for TestGame {
+        fn text_width(&self, text: &str, style: &TextStyle) -> f32 {
+            let one = if style.bold == Some(true) { 7.0 } else { 6.0 };
+            text.chars().count() as f32 * one
+        }
+
+        fn localization(&self) -> Rc<Localization> {
+            Rc::clone(&self.lang)
+        }
+
+        fn decimal_separator(&self) -> char {
+            if self.comma { ',' } else { '.' }
+        }
+
+        fn clipboard(&self) -> String {
+            self.clipboard.borrow().clone()
+        }
+
+        fn set_clipboard(&self, text: &str) {
+            self.clipboard.replace(text.to_owned());
+        }
+
+        fn play_sound(&self, _: UISound) {
+            self.sounds.set(self.sounds.get() + 1);
+        }
+    }
+
+    pub const NONE: Modifiers = Modifiers {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    pub const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..NONE
+    };
+    pub const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
+
+    /// A kit with every element of the package in it.
+    pub struct Bench {
+        pub kit: Kit,
+        pub tools: Toolkit,
+        pub game: TestGame,
+    }
+
+    impl Bench {
+        pub fn new() -> Self {
+            Self::with(TestGame::default())
+        }
+
+        pub fn with(game: TestGame) -> Self {
+            let mut kit = Kit::new();
+            let tools = Toolkit::new(kit.elements.properties(), game.clone());
+            assert!(tools.register(&mut kit.elements));
+            Self { kit, tools, game }
+        }
+
+        /// `element` on a screen of 200 by 100, at its top left.
+        pub fn show(&self, element: &UIElement) -> ModularUI {
+            let root = self.kit.element("root", "width: 100%; height: 100%");
+            assert!(root.add_child(element));
+            self.kit.run(&root, 200, 100, "")
+        }
+
+        /// The element an XML tag stands for.
+        pub fn load(&self, xml: &str) -> UIElement {
+            let tag = crate::utils::xml::Element::parse(xml).expect("XML");
+            self.kit.loader().element(&tag).expect("a known element")
+        }
+
+        /// The same element, by way of a file.
+        pub fn copy(&self, element: &UIElement) -> UIElement {
+            self.kit.elements.copy(element)
+        }
+    }
+
+    /// The widget of an element.
+    #[track_caller]
+    pub fn of<W: Widget>(element: &UIElement) -> &W {
+        element.widget().expect("another widget")
+    }
+
+    /// A click of the left button.
+    pub fn click(ui: &ModularUI, x: f32, y: f32) {
+        let at = Vec2::new(x, y);
+        ui.mouse_moved(at);
+        ui.mouse_pressed(at, 0);
+        ui.mouse_released(at, 0, Instant::now());
+        ui.settle();
+    }
+
+    /// Presses at `from`, moves to `to`, and lets go there.
+    pub fn drag(ui: &ModularUI, from: (f32, f32), to: (f32, f32)) {
+        ui.mouse_moved(from.into());
+        ui.mouse_pressed(from.into(), 0);
+        ui.mouse_moved(to.into());
+        ui.mouse_released(to.into(), 0, Instant::now());
+        ui.settle();
+    }
+
+    pub fn wheel(ui: &ModularUI, x: f32, y: f32, delta: (f32, f32)) {
+        ui.mouse_scrolled(Vec2::new(x, y), delta.into());
+        ui.settle();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::controls::{BindableValue, Toggle};
+    use super::fixture::{Bench, of};
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_element_can_be_made_saved_and_edited_by_its_name() {
+        let bench = Bench::new();
+        let names: Vec<_> = bench.kit.elements.names().map(str::to_owned).collect();
+        assert_eq!(names.len(), 26, "{names:?}");
+        for name in names {
+            let element = bench.kit.elements.create(&name).unwrap();
+            assert_eq!(*element.element_name(), *name);
+            let saved = element.encode();
+            assert_eq!(bench.kit.elements.decode(&saved).encode(), saved, "{name}");
+            let mut group = crate::configurator::core::ConfiguratorGroup::default();
+            crate::configurator::core::IConfigurable::build_configurator(&element, &mut group);
+            assert!(!group.configurators.is_empty());
+
+            // In a UI, all of them settle, and what has no room does not fail.
+            let ui = bench.show(&element);
+            assert!(ui.settle(), "{name}");
+            ui.tick();
+            element.layout().width(0.0).height(0.0);
+            assert!(ui.frame(std::time::Instant::now()), "{name}");
+            element.remove_self();
+
+            // Nothing it holds holds it.
+            let weak = element.downgrade();
+            drop((element, group, ui));
+            assert!(weak.upgrade().is_none(), "{name}");
+        }
+        assert!(!bench.tools.register(&mut Bench::new().kit.elements));
+    }
+
+    #[test]
+    fn a_listener_hears_of_changes_until_it_unsubscribes() {
+        let value = Bound::new(1);
+        let heard: Rc<RefCell<Vec<(char, i32)>>> = Rc::default();
+        let listen = |name: char| {
+            let heard = Rc::clone(&heard);
+            value.on_change(move |value| heard.borrow_mut().push((name, *value)))
+        };
+        let (mut a, _b) = (listen('a'), listen('b'));
+        assert!(!value.replace(1), "the same");
+        assert!(value.replace(2));
+        assert_eq!(heard.take(), [], "not told yet");
+        value.notify();
+        assert_eq!(heard.take(), [('a', 2), ('b', 2)]);
+        a.unsubscribe();
+        value.notify();
+        assert_eq!(heard.take(), [('b', 2)]);
+    }
+
+    #[test]
+    fn a_source_is_followed_and_does_not_undo_what_the_user_did() {
+        let bench = Bench::new();
+        let element = bench.tools.element(Toggle::new(&bench.tools));
+        let source = Rc::new(Cell::new(true));
+        let supplier = Rc::clone(&source);
+        assert!(bind_source::<BindableValue>(&element, || json!(1)).is_none());
+        let bound = bind_source::<Toggle>(&element, move || supplier.get());
+        let ui = bench.show(&element);
+        let toggle = of::<Toggle>(&element);
+        assert!(toggle.value());
+        toggle.set_value(false, true);
+        ui.tick();
+        assert!(!toggle.value(), "the source is what it was");
+        source.set(false);
+        ui.tick();
+        source.set(true);
+        ui.tick();
+        assert!(toggle.value());
+        bound.unwrap().unsubscribe();
+        source.set(false);
+        ui.tick();
+        assert!(toggle.value());
+    }
+}

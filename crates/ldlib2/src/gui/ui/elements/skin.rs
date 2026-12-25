@@ -1,0 +1,123 @@
+//! What the elements look like by themselves: the entries of `Sprites`, `Icons` and `ColorPattern` that
+//! their constructors use.
+//!
+//! They are LSS text and not values, for that is the one form a [`Texture`] has that is a constant. The
+//! rest of the three classes is for other packages to bring.
+
+use super::super::style::values::Texture;
+
+macro_rules! sprites {
+    ($sheet:literal: $($name:ident = $region:literal;)*) => {
+        $(
+            #[doc = concat!("The sprite at `", $region, "`: `x, y, width, height`, and its border.")]
+            pub(super) const $name: &str = concat!("sprite(", $sheet, ", ", $region, ")");
+        )*
+    };
+}
+
+// `Sprites`.
+sprites! { "ldlib2:textures/gui/gdp_styles.png":
+    RECT_RD = "1, 29, 13, 13, 4, 4, 4, 4";
+    RECT_RD_LIGHT = "1, 15, 13, 13, 4, 4, 4, 4";
+    RECT_RD_DARK = "1, 43, 13, 13, 4, 4, 4, 4";
+    RECT_RD_SOLID = "1, 1, 13, 13, 2, 2, 2, 2";
+    RECT_RD_T = "15, 29, 13, 13, 4, 4, 4, 4";
+    RECT_RD_T_SOLID = "15, 1, 13, 13, 4, 4, 4, 4";
+    RECT_DARK = "29, 43, 13, 13, 4, 4, 4, 4";
+    BORDER = "86, 131, 16, 16, 5, 5, 5, 5";
+    BORDER_THICK_RT1 = "205, 154, 16, 16, 6, 6, 6, 6";
+    SCROLL_CONTAINER_V = "48, 198, 5, 7, 2, 2, 2, 2";
+    SCROLL_BAR_V = "48, 174, 5, 7, 2, 2, 2, 2";
+    SCROLL_BAR_LIGHT_V = "48, 182, 5, 7, 2, 2, 2, 2";
+    SCROLL_BAR_WHITE_V = "48, 190, 5, 7, 2, 2, 2, 2";
+    SCROLL_CONTAINER_H = "55, 200, 7, 5, 2, 2, 2, 2";
+    SCROLL_BAR_H = "55, 182, 7, 5, 2, 2, 2, 2";
+    SCROLL_BAR_LIGHT_H = "55, 188, 7, 5, 2, 2, 2, 2";
+    SCROLL_BAR_WHITE_H = "55, 194, 7, 5, 2, 2, 2, 2";
+    PROGRESS_CONTAINER = "237, 130, 18, 11, 4, 4, 4, 4";
+    PROGRESS_BAR = "241, 164, 10, 3, 1, 1, 1, 1";
+    TAB = "242, 85, 13, 13, 3, 3, 3, 3";
+    TAB_DARK = "242, 71, 13, 13, 3, 3, 3, 3";
+    TAB_WHITE = "242, 113, 13, 13, 3, 3, 3, 3";
+}
+
+// `Icons`. The arrows are `…_NO_BAR_S`, then the same in `LIGHT` and in `WHITE`.
+sprites! { "ldlib2:textures/gui/icon/gdp_icons.png":
+    CHECK_SPRITE = "72, 0, 12, 12";
+    DOWN_ARROW = "36, 24, 12, 12";
+    DOWN_S = "114, 230, 5, 5";
+    DOWN_S_LIGHT = "126, 230, 5, 5";
+    DOWN_S_WHITE = "132, 230, 5, 5";
+    UP_S = "114, 226, 5, 5";
+    UP_S_LIGHT = "126, 226, 5, 5";
+    UP_S_WHITE = "132, 226, 5, 5";
+    LEFT_S = "154, 240, 5, 5";
+    LEFT_S_LIGHT = "174, 240, 5, 5";
+    LEFT_S_WHITE = "184, 240, 5, 5";
+    RIGHT_S = "158, 240, 5, 5";
+    RIGHT_S_LIGHT = "178, 240, 5, 5";
+    RIGHT_S_WHITE = "188, 240, 5, 5";
+}
+
+/// `Icons.EDIT_FILE`.
+pub(super) const EDIT_FILE: &str = "icon(edit_file)";
+
+/// `ColorPattern.WHITE`.
+pub(super) const WHITE: &str = "#ffffffff";
+/// `ColorPattern.GRAY`.
+pub(super) const GRAY: &str = "#ff666666";
+/// `ColorPattern.LIGHT_GRAY`.
+pub(super) const LIGHT_GRAY: &str = "#ffaaaaaa";
+/// `ColorPattern.T_GRAY`.
+pub(super) const T_GRAY: &str = "#66666666";
+/// `ColorPattern.LIGHT_GRAY.color`, which a placeholder is written in.
+pub(super) const PLACEHOLDER_COLOR: i32 = 0xffaa_aaaa_u32 as i32;
+
+/// The texture one of these stands for. Nothing for text that is not one.
+pub(super) fn texture(lss: &str) -> Texture {
+    Texture::parse(lss).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::style::values::TextureShape;
+    use super::*;
+
+    #[test]
+    fn every_entry_is_a_texture() {
+        for lss in [
+            RECT_RD,
+            RECT_RD_SOLID,
+            SCROLL_BAR_WHITE_H,
+            PROGRESS_BAR,
+            TAB_WHITE,
+        ] {
+            let shape = texture(lss).shape;
+            assert!(
+                matches!(shape, TextureShape::Sprite { border, .. } if border != [0; 4]),
+                "{lss}"
+            );
+        }
+        for lss in [CHECK_SPRITE, DOWN_ARROW, RIGHT_S_WHITE] {
+            let shape = texture(lss).shape;
+            assert!(
+                matches!(
+                    shape,
+                    TextureShape::Sprite {
+                        region: Some(_),
+                        ..
+                    }
+                ),
+                "{lss}"
+            );
+        }
+        for lss in [WHITE, GRAY, LIGHT_GRAY, T_GRAY] {
+            assert_eq!(texture(lss).shape, TextureShape::Fill, "{lss}");
+        }
+        assert!(matches!(
+            texture(EDIT_FILE).shape,
+            TextureShape::Icon { .. }
+        ));
+        assert_eq!(texture("sprite("), Texture::default());
+    }
+}
