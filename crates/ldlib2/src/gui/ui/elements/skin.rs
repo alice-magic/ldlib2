@@ -5,6 +5,7 @@
 //! rest of the three classes is for other packages to bring.
 
 use super::super::style::values::Texture;
+use crate::gui::texture::Icons;
 
 macro_rules! sprites {
     ($sheet:literal: $($name:ident = $region:literal;)*) => {
@@ -23,9 +24,13 @@ sprites! { "ldlib2:textures/gui/gdp_styles.png":
     RECT_RD_SOLID = "1, 1, 13, 13, 2, 2, 2, 2";
     RECT_RD_T = "15, 29, 13, 13, 4, 4, 4, 4";
     RECT_RD_T_SOLID = "15, 1, 13, 13, 4, 4, 4, 4";
+    RECT_SOLID = "29, 1, 13, 13, 1, 1, 1, 1";
     RECT_DARK = "29, 43, 13, 13, 4, 4, 4, 4";
     BORDER = "86, 131, 16, 16, 5, 5, 5, 5";
+    BORDER_RT1 = "120, 131, 16, 16, 5, 5, 5, 5";
     BORDER_THICK_RT1 = "205, 154, 16, 16, 6, 6, 6, 6";
+    BORDER1_RT1 = "120, 205, 16, 16, 6, 6, 6, 6";
+    BORDER1_THICK_RT1 = "205, 205, 16, 16, 6, 6, 6, 6";
     SCROLL_CONTAINER_V = "48, 198, 5, 7, 2, 2, 2, 2";
     SCROLL_BAR_V = "48, 174, 5, 7, 2, 2, 2, 2";
     SCROLL_BAR_LIGHT_V = "48, 182, 5, 7, 2, 2, 2, 2";
@@ -59,6 +64,10 @@ sprites! { "ldlib2:textures/gui/icon/gdp_icons.png":
     RIGHT_S_WHITE = "188, 240, 5, 5";
 }
 
+/// `ItemSlot.ITEM_SLOT_TEXTURE` — `RECT_RD_T`, a little darker.
+pub(super) const ITEM_SLOT: &str = "sprite(ldlib2:textures/gui/gdp_styles.png, \
+     15, 29, 13, 13, 4, 4, 4, 4) color(#ffbbbbbb)";
+
 /// `Icons.EDIT_FILE`.
 pub(super) const EDIT_FILE: &str = "icon(edit_file)";
 
@@ -70,8 +79,21 @@ pub(super) const GRAY: &str = "#ff666666";
 pub(super) const LIGHT_GRAY: &str = "#ffaaaaaa";
 /// `ColorPattern.T_GRAY`.
 pub(super) const T_GRAY: &str = "#66666666";
+/// `ColorPattern.BLUE`.
+pub(super) const BLUE: &str = "#ff4852ff";
+/// `ColorPattern.T_WHITE`.
+pub(super) const T_WHITE: &str = "#88ffffff";
+/// `ColorPattern.T_BLACK`.
+pub(super) const T_BLACK: &str = "#44222222";
+/// `new ColorRectTexture(0x80FFFFFF)`, which a slot has over it while it is hovered or dragged onto.
+pub(super) const HALF_WHITE: &str = "#80ffffff";
 /// `ColorPattern.LIGHT_GRAY.color`, which a placeholder is written in.
 pub(super) const PLACEHOLDER_COLOR: i32 = 0xffaa_aaaa_u32 as i32;
+
+/// One of `Icons`, by the name of the constant in lower case.
+pub(super) fn icon(name: &str) -> Texture {
+    Icons::get(name).unwrap_or_default()
+}
 
 /// The texture one of these stands for. Nothing for text that is not one.
 pub(super) fn texture(lss: &str) -> Texture {
@@ -88,6 +110,9 @@ mod tests {
         for lss in [
             RECT_RD,
             RECT_RD_SOLID,
+            RECT_SOLID,
+            BORDER1_RT1,
+            ITEM_SLOT,
             SCROLL_BAR_WHITE_H,
             PROGRESS_BAR,
             TAB_WHITE,
@@ -111,7 +136,9 @@ mod tests {
                 "{lss}"
             );
         }
-        for lss in [WHITE, GRAY, LIGHT_GRAY, T_GRAY] {
+        for lss in [
+            WHITE, GRAY, LIGHT_GRAY, T_GRAY, BLUE, T_WHITE, T_BLACK, HALF_WHITE,
+        ] {
             assert_eq!(texture(lss).shape, TextureShape::Fill, "{lss}");
         }
         assert!(matches!(
@@ -119,5 +146,16 @@ mod tests {
             TextureShape::Icon { .. }
         ));
         assert_eq!(texture("sprite("), Texture::default());
+        for name in [
+            "folder",
+            "open_file",
+            "remove",
+            "remove_file",
+            "edit_file",
+            "right",
+            "resize_bottom_right",
+        ] {
+            assert_ne!(icon(name), Texture::default(), "{name}");
+        }
     }
 }

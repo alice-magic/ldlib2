@@ -1,4 +1,4 @@
-//! `gui.ui.elements`, the first half — controls, scrollers and text.
+//! `gui.ui.elements` — controls, scrollers and text, and the panels and dialogs made of them.
 //!
 //! # How it is split
 //!
@@ -18,7 +18,24 @@
 //! | [`text_area`] | `TextArea`, `CodeEditor` | both |
 //! | [`code`] | the rest of `codeeditor` | |
 //! | [`slots`] | `InventorySlots` | |
+//! | [`stacks`] | `ItemSlot`, `FluidSlot` | what the two draw: [`SlotView`](stacks::SlotView) |
+//! | [`menu`] | `Menu` | |
+//! | [`dialog`] | `Dialog`, `DialogSizeStore` | |
+//! | [`file_dialog`] | `Dialog.showFileDialog`, `FileDialogActions`, `FileDialogDefaults` | |
+//! | [`tree_list`] | `TreeList` | |
+//! | [`library`] | `ItemLibraryPanel`, `ILibraryItem` | |
+//! | [`tag_tree`] | what `StructuredTagEditor` does to its tag | |
+//! | [`tag_editor`] | `StructuredTagEditor` | |
+//! | [`color`] | `ColorSelector` | |
+//! | [`graph_view`] | `GraphView`, `GraphViewLod` | |
+//! | [`scene`] | `Scene` | |
+//! | [`inspector`] | `Inspector` | |
+//! | [`template`] | `UITemplateElement` | |
 //! | [`keywords`] | the enums of `gui.ui.data` that these read | |
+//!
+//! The file dialog is apart from the dialog it is in, for it is a browser over
+//! [`AssetFiles`](crate::utils::assets::AssetFiles) and the other is a window. The tag editor is in two
+//! for the reason the text fields are: what is done to the tag holds without an element to show it.
 //!
 //! Every struct is a [`Widget`], used as `widget.rs` has it: [`Toolkit::element`] puts one into an
 //! element, and [`UIElement::widget`] gives it back. The parts Java has as `public final` fields are
@@ -28,6 +45,10 @@
 //!
 //! [`Game`] is all that these ask of it: how wide a text is, what a key is translated to, the
 //! clipboard, and to play a sound. `()` is a game with none of that, which is what a server is.
+//!
+//! What the panels ask besides is there too: what an item or a fluid is called, the system's folder
+//! windows, and the templates. *Which* item a slot shows is not. That differs from slot to slot, and is
+//! given to each: [`bind_source`].
 //!
 //! # Binding
 //!
@@ -52,20 +73,34 @@
 //! [`TextField::view`](text_field::TextField::view). Carets blink there, half a second on and half off.
 
 pub mod code;
+pub mod color;
 pub mod container;
 pub mod controls;
+pub mod dialog;
 pub mod edit;
+pub mod file_dialog;
+pub mod graph_view;
+pub mod inspector;
 pub mod keywords;
+pub mod library;
+pub mod menu;
 pub mod range;
+pub mod scene;
 pub mod scroll;
 pub mod selector;
 mod skin;
 pub mod slots;
+pub mod stacks;
+pub mod tag_editor;
+pub mod tag_tree;
+pub mod template;
 pub mod text;
 pub mod text_area;
 pub mod text_field;
+pub mod tree_list;
 
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde::Serialize;
@@ -77,13 +112,15 @@ use super::style::engine::StyleChange;
 use super::style::properties::{PropertyId, PropertyRegistry};
 use super::style::values::{StyleKeyword, StyleValue, Texture};
 use super::util::UISound;
-use super::widget::{ElementRegistry, EventKind, Plain, UIElement, UIEvent, WeakUIElement, Widget};
+use super::widget::{
+    ElementRegistry, EventKind, Plain, UI, UIElement, UIEvent, WeakUIElement, Widget,
+};
 use crate::configurator::accessors::{IConfiguratorAccessor, ValueAccessor};
 use crate::configurator::core::{Binding, Configurable, Configurator, Editor};
 use crate::syncdata::Subscription;
-use crate::utils::data::CompoundTag;
+use crate::utils::data::{CompoundTag, ItemStack};
 use crate::utils::text::Localization;
-use crate::utils::xml::TextStyle;
+use crate::utils::xml::{FluidStack, TextStyle};
 use keywords::Axis;
 
 // ---- the game ----
@@ -121,6 +158,57 @@ pub trait Game {
 
     /// `UISoundUtils.playSound`.
     fn play_sound(&self, _sound: UISound) {}
+
+    /// `Window.getGuiScale` — how many pixels of the screen a unit of a UI is.
+    fn gui_scale(&self) -> f32 {
+        1.0
+    }
+
+    /// `DrawerHelper.getItemToolTip` — what is said about an item, its name first.
+    fn item_tooltips(&self, _stack: &ItemStack) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// `FluidHelper.getDisplayName`, `getTemperature` and `isLighterThanAir`. `None` for a fluid the game
+    /// does not know.
+    fn fluid(&self, _stack: &FluidStack) -> Option<FluidInfo> {
+        None
+    }
+
+    /// The first item with a tag, for a file that says `tag` and not `item`.
+    fn first_item_of(&self, _tag: &str) -> Option<String> {
+        None
+    }
+
+    /// `Util.getPlatform().openFile` — shows a folder in the system's own window.
+    fn open_folder(&self, _folder: &Path) {}
+
+    /// `TinyFileDialogs.tinyfd_selectFolderDialog` — has the user pick a folder in the system's own
+    /// window, starting from one, and calls `picked` with it. Always, and on the thread of the UI: with
+    /// `None` when there is no window, or the user closed it.
+    fn pick_folder(&self, _title: &str, _initial: &Path, picked: FolderPicked) {
+        picked(None);
+    }
+
+    /// `UIResource.getResource(path)` as a UI: what
+    /// [`UITemplate::create_ui`](super::template::UITemplate::create_ui) makes of the template there.
+    fn template(&self, _path: &str) -> Option<UI> {
+        None
+    }
+}
+
+/// What [`Game::pick_folder`] calls once the user is done.
+pub type FolderPicked = Box<dyn FnOnce(Option<PathBuf>)>;
+
+/// What a [`FluidSlot`](stacks::FluidSlot) says about a fluid, that only the game knows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FluidInfo {
+    /// `getDisplayName`, a translation key.
+    pub name: String,
+    /// `getTemperature`, in kelvin.
+    pub temperature: i32,
+    /// `isLighterThanAir`.
+    pub is_gas: bool,
 }
 
 /// No game at all, or a server.
@@ -134,6 +222,8 @@ pub struct Toolkit {
     pub properties: Rc<PropertyRegistry>,
     /// The game.
     pub game: Rc<dyn Game>,
+    /// `UITemplateElement.LOADDINGS` — the templates being loaded, for one may be in itself.
+    loading: Rc<RefCell<Vec<String>>>,
 }
 
 impl Toolkit {
@@ -142,6 +232,7 @@ impl Toolkit {
         Self {
             properties: Rc::clone(properties),
             game: Rc::new(game),
+            loading: Rc::default(),
         }
     }
 
@@ -159,14 +250,22 @@ impl Toolkit {
 
     /// `@LDLRegister` — makes every element of this package known to files. False when a name was taken.
     pub fn register(&self, elements: &mut ElementRegistry) -> bool {
+        use color::ColorSelector;
         use container::{SplitView, Tab, TabView};
         use controls::{BindableValue, Button, Switch, Toggle, ToggleGroupElement};
+        use graph_view::GraphView;
+        use inspector::Inspector;
         use range::{ProgressBar, RangeBar};
+        use scene::Scene;
         use scroll::ScrollerView;
         use selector::Selector;
+        use stacks::{FluidSlot, ItemSlot};
+        use tag_editor::StructuredTagEditor;
+        use template::UITemplateElement;
         use text::TextElement;
         use text_area::TextArea;
         use text_field::{TagField, TextField};
+        use tree_list::TreeList;
 
         let mut are_new = true;
         macro_rules! add {
@@ -193,6 +292,15 @@ impl Toolkit {
             TextArea::new,
             TextArea::code_editor,
             slots::InventorySlots::new,
+            ItemSlot::new,
+            FluidSlot::new,
+            TreeList::of_values,
+            StructuredTagEditor::new,
+            ColorSelector::new,
+            GraphView::new,
+            Scene::new,
+            Inspector::new,
+            UITemplateElement::new,
         ];
         for axis in Axis::BOTH {
             add![
@@ -490,7 +598,15 @@ mod fixture {
         pub sounds: Rc<Cell<usize>>,
         pub comma: bool,
         pub lang: Rc<Localization>,
+        /// What [`Game::open_folder`] was asked for.
+        pub opened: Rc<RefCell<Vec<PathBuf>>>,
+        /// What the user picks next in [`Game::pick_folder`].
+        pub picks: Rc<RefCell<Option<PathBuf>>>,
+        /// Makes what [`Game::template`] has.
+        pub templates: Rc<RefCell<Option<TemplateMaker>>>,
     }
+
+    pub type TemplateMaker = Rc<dyn Fn(&str) -> Option<UI>>;
 
     impl Game for TestGame {
         fn text_width(&self, text: &str, style: &TextStyle) -> f32 {
@@ -516,6 +632,35 @@ mod fixture {
 
         fn play_sound(&self, _: UISound) {
             self.sounds.set(self.sounds.get() + 1);
+        }
+
+        fn item_tooltips(&self, stack: &ItemStack) -> Vec<String> {
+            vec![stack.id.clone()]
+        }
+
+        fn fluid(&self, stack: &FluidStack) -> Option<FluidInfo> {
+            Some(FluidInfo {
+                name: stack.id.clone(),
+                temperature: 300,
+                is_gas: false,
+            })
+        }
+
+        fn first_item_of(&self, tag: &str) -> Option<String> {
+            (tag == "c:gems").then(|| "minecraft:diamond".to_owned())
+        }
+
+        fn open_folder(&self, folder: &Path) {
+            self.opened.borrow_mut().push(folder.to_owned());
+        }
+
+        fn pick_folder(&self, _: &str, _: &Path, picked: FolderPicked) {
+            picked(self.picks.take());
+        }
+
+        fn template(&self, path: &str) -> Option<UI> {
+            let make = self.templates.borrow().clone();
+            make?(path)
         }
     }
 
@@ -609,7 +754,7 @@ mod tests {
     fn every_element_can_be_made_saved_and_edited_by_its_name() {
         let bench = Bench::new();
         let names: Vec<_> = bench.kit.elements.names().map(str::to_owned).collect();
-        assert_eq!(names.len(), 26, "{names:?}");
+        assert_eq!(names.len(), 35, "{names:?}");
         for name in names {
             let element = bench.kit.elements.create(&name).unwrap();
             assert_eq!(*element.element_name(), *name);
@@ -633,6 +778,58 @@ mod tests {
             assert!(weak.upgrade().is_none(), "{name}");
         }
         assert!(!bench.tools.register(&mut Bench::new().kit.elements));
+    }
+
+    #[test]
+    fn a_panel_that_was_closed_is_not_held_by_what_was_in_it() {
+        use super::dialog::Dialog;
+        use super::menu::Menu;
+        use super::tag_editor::edit_tag;
+        use super::text_field::TagField;
+        use crate::gui::ui::util::MenuBuilder;
+        use glam::Vec2;
+
+        let bench = Bench::new();
+        let field = bench.tools.element(TagField::new(&bench.tools));
+        of::<TagField>(&field).set_value(json!({ "a": [1] }), false);
+        let ui = bench.show(&field);
+        let tools = &bench.tools;
+        let notice = |text: &str| Dialog::notice(tools, "title", text);
+        let panels = [
+            Dialog::text(tools, "title", "text", |_| true, |_| {}),
+            Dialog::check(tools, "title", "info", |_| {}),
+            Dialog::passing_notice(tools, "info", 1.0),
+            notice("info"),
+        ];
+        let mut gone = Vec::new();
+        for panel in panels {
+            of::<Dialog>(&panel).show(ui.root());
+            ui.settle();
+            ui.frame(std::time::Instant::now());
+            gone.extend(panel.flatten().iter().map(UIElement::downgrade));
+            of::<Dialog>(&panel).close();
+        }
+        let window = edit_tag(tools, &field).unwrap();
+        ui.settle();
+        gone.extend(window.flatten().iter().map(UIElement::downgrade));
+        of::<Dialog>(&window).close();
+        drop(window);
+        let mut menu = MenuBuilder::default();
+        menu.branch("more", |more| {
+            more.leaf("one", || {});
+        });
+        let menu = Menu::open(tools, &ui, &menu.build(), Vec2::ZERO).unwrap();
+        ui.settle();
+        ui.mouse_moved(Vec2::splat(8.0));
+        assert!(of::<Menu>(&menu).opened().is_some());
+        gone.extend(menu.flatten().iter().map(UIElement::downgrade));
+        of::<Menu>(&menu).close();
+        drop(menu);
+        // The engine lets go of an animation in the frame after.
+        ui.frame(std::time::Instant::now());
+        ui.settle();
+        let held: Vec<_> = gone.iter().filter_map(WeakUIElement::upgrade).collect();
+        assert_eq!(held, []);
     }
 
     #[test]

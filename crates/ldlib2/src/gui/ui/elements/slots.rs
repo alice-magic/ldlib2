@@ -1,9 +1,9 @@
 //! `elements.inventory.InventorySlots` — the player's inventory: three rows of nine, and the hotbar.
 //!
-//! What a slot is, an `ItemSlot`, is in the other half of this package, and what is in it is the game's.
-//! So each is made by [`InventorySlots::set_slot`]'s closure, given its number in the inventory. In Java
-//! that is `slot.bind(new Slot(inventory, index))` when the element enters a UI with a player. Until
-//! then a slot is a box of its size that says it is one of the player's.
+//! Each is an [`ItemSlot`] with nothing in it. What is in it is the game's, so whoever has the inventory
+//! gives [`InventorySlots::set_slot`] a closure that makes one, given its number there, and with
+//! [`bind_source`](super::bind_source) has it show what is at that number. In Java that is
+//! `slot.bind(new Slot(inventory, index))` when the element enters a UI with a player.
 
 use std::cell::RefCell;
 
@@ -12,13 +12,12 @@ use taffy::{AlignContent, FlexDirection};
 use super::super::style::properties::PropertyRegistry as P;
 use super::super::widget::{UIElement, Widget};
 use super::Toolkit;
+use super::stacks::ItemSlot;
 
 /// How many slots are in a row.
 const COLUMNS: usize = 9;
 /// How many rows there are besides the hotbar.
 const ROWS: usize = 3;
-/// How large a slot is, with its border.
-const SLOT_SIZE: f32 = 18.0;
 
 /// `InventorySlots`.
 pub struct InventorySlots {
@@ -51,11 +50,7 @@ impl InventorySlots {
             slots: RefCell::default(),
         };
         let kit = kit.clone();
-        slots.set_slot(move |_| {
-            let slot = kit.element(super::Plain);
-            slot.layout().width(SLOT_SIZE).height(SLOT_SIZE);
-            slot
-        });
+        slots.set_slot(move |_| kit.element(ItemSlot::new(&kit)));
         slots
     }
 
@@ -105,10 +100,11 @@ impl Widget for InventorySlots {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ReadStyle;
     use super::super::fixture::{Bench, of};
+    use super::super::{Bindable, ReadStyle, bind_source};
     use super::*;
     use crate::gui::ui::widget::fixture::restyle;
+    use crate::utils::data::ItemStack;
     use glam::Vec2;
 
     #[test]
@@ -129,6 +125,7 @@ mod tests {
         assert_eq!(place(17), Vec2::new(144.0, 0.0));
         assert_eq!(place(35), Vec2::new(144.0, 36.0));
         assert_eq!(place(0), Vec2::new(0.0, 59.0));
+        assert!(slots.iter().all(|slot| slot.widget::<ItemSlot>().is_some()));
 
         let own = of::<InventorySlots>(&element);
         own.set_slot(|index| {
@@ -144,5 +141,22 @@ mod tests {
             Vec2::new(36.0, 0.0),
             "in the middle"
         );
+    }
+
+    #[test]
+    fn slots_show_what_is_at_their_number() {
+        let bench = Bench::new();
+        let element = bench.load("<inventory-slots/>");
+        let own = of::<InventorySlots>(&element);
+        let kit = bench.tools.clone();
+        own.set_slot(move |index| {
+            let slot = kit.element(ItemSlot::new(&kit));
+            let count = index as i32;
+            bind_source::<ItemSlot>(&slot, move || Some(ItemStack::of("a:b", count)));
+            slot
+        });
+        let slots = own.slots();
+        let item = |index: usize| of::<ItemSlot>(&slots[index]).value();
+        assert_eq!((item(0), item(35)), (None, Some(ItemStack::of("a:b", 35))));
     }
 }

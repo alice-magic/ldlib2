@@ -21,8 +21,6 @@
 //! - `setTextRegexValidator`, for there is no engine for it in this crate. The pattern of a file is kept,
 //!   as [`TextField::pattern`], and whoever has one gives its answer to
 //!   [`TextField::set_text_validator`].
-//! - The structured editor a [`TagField`] opens. It is a `Dialog` with a `StructuredTagEditor`, which are
-//!   in the other half. [`TagField::on_edit`] is for whoever has them.
 //!
 //! # Deviations
 //!
@@ -48,6 +46,7 @@ use super::code::{Language, StyleManager};
 use super::controls::Button;
 use super::edit::{Cursor, EditState, Outcome, is_typeable, keys};
 use super::skin::{self, texture};
+use super::tag_editor::edit_tag;
 use super::text::{LocalizedNumberText, Text};
 use super::{Bindable, Bound, Own, ReadStyle, Toolkit, method, row, saved_text, watch};
 use crate::configurator::core::{
@@ -914,7 +913,7 @@ pub struct TagField {
 }
 
 impl TagField {
-    /// `new TagField()`.
+    /// `new TagField()`. Its button opens the tag in a window, with [`edit_tag`].
     pub fn new(kit: &Toolkit) -> Self {
         let field = kit.element(TextField::new(kit));
         field.add_class("__tag-field_text-field__");
@@ -925,12 +924,16 @@ impl TagField {
             widget.show_text(false);
             widget.add_icon(texture(skin::EDIT_FILE), true);
         }
+        let tools = kit.clone();
+        let open: EditListener = Rc::new(move |own| {
+            edit_tag(&tools, own);
+        });
         Self {
             field,
             button,
             tag: Bound::default(),
             validator: Rc::default(),
-            on_edit: RefCell::default(),
+            on_edit: RefCell::new(Some(open)),
         }
     }
 
@@ -945,7 +948,14 @@ impl TagField {
         self
     }
 
-    /// `openStructuredEditor` — what the button at its end does, given the element.
+    /// Whether the validator lets `tag` through.
+    pub(super) fn allows(&self, tag: &Value) -> bool {
+        let validator = self.validator.borrow().clone();
+        validator.is_none_or(|is_right| is_right(tag))
+    }
+
+    /// `openStructuredEditor` — what the button at its end does, given the element, in place of opening
+    /// the tag in a window.
     pub fn on_edit(&self, listener: impl Fn(&UIElement) + 'static) -> &Self {
         self.on_edit.replace(Some(Rc::new(listener)));
         self

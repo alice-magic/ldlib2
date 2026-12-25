@@ -360,6 +360,13 @@ impl UIEvent {
         self.is_stopped_at_once = true;
     }
 
+    /// `stopPropagation` and `hasHandler = false` — no other element gets this, and the game should act on
+    /// it as if none had. For a press on an item slot, which the game's own screen handles.
+    pub fn leave_to_game(&mut self) {
+        self.stop_propagation();
+        self.has_handler = false;
+    }
+
     /// `propagationStopped`.
     pub fn is_propagation_stopped(&self) -> bool {
         self.is_stopped

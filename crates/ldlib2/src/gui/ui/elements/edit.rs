@@ -29,6 +29,8 @@ pub mod keys {
     pub const SPACE: i32 = 32;
     /// `GLFW_KEY_SLASH`.
     pub const SLASH: i32 = 47;
+    /// `GLFW_KEY_ESCAPE`.
+    pub const ESCAPE: i32 = 256;
     /// `GLFW_KEY_ENTER`.
     pub const ENTER: i32 = 257;
     /// `GLFW_KEY_TAB`.
@@ -53,6 +55,8 @@ pub mod keys {
     pub const HOME: i32 = 268;
     /// `GLFW_KEY_END`.
     pub const END: i32 = 269;
+    /// `GLFW_KEY_KP_ENTER`.
+    pub const KEYPAD_ENTER: i32 = 335;
 
     /// `KeyState.isTextKey` — whether a key is about to type a character, those of the number pad
     /// included.
