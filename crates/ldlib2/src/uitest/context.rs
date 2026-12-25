@@ -108,8 +108,11 @@ impl TestContext {
         config: &RunConfig,
         on_frame: Option<OnFrame>,
     ) -> Self {
-        let game = HarnessGame::default();
         let gui_scale = options.gui_scale.unwrap_or(config.gui_scale).max(1);
+        let game = HarnessGame {
+            gui_scale: gui_scale as f32,
+            ..HarnessGame::default()
+        };
         // Any number that is another for another name.
         let seed = name.bytes().fold(0_u64, |seed, byte| {
             seed.wrapping_mul(31).wrapping_add(byte.into())

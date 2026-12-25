@@ -34,7 +34,7 @@ use crate::syncdata::bitset::BitSet;
 use crate::syncdata::field::KeyFlags;
 use crate::syncdata::mark::MarkFn;
 use crate::syncdata::storage::{ManagedStorage, apply_changes};
-use crate::syncdata::value::encode;
+use crate::syncdata::value::{decode, encode};
 use crate::syncdata::var::{ManagedVar, Var};
 use crate::syncdata::wire::{Reader, Writer};
 use crate::utils::codecs::is_empty_or_string_null;
@@ -59,7 +59,8 @@ pub trait Content {
     /// `readPersisted`.
     fn read_persisted(&self) -> Value;
 
-    /// `writePersisted`. False when `payload` is not something it can hold, and then it is as it was.
+    /// `writePersisted`. False when `payload` is not something it can hold, and then it is as it was, or
+    /// when a list or a map was [read without](decode) some of what is in it.
     fn write_persisted(&self, payload: &Value) -> bool;
 
     /// `readInitialSync`.
@@ -126,7 +127,8 @@ impl<T: Serialize + DeserializeOwned + 'static> Content for FieldContent<T> {
     fn write_persisted(&self, payload: &Value) -> bool {
         let is_null = is_empty_or_string_null(payload);
         let payload = if is_null { &Value::Null } else { payload };
-        T::deserialize(payload).is_ok_and(|value| self.var.set(value))
+        let read = decode(payload);
+        read.is_some_and(|(value, is_whole)| self.var.set(value) && is_whole)
     }
 }
 
@@ -476,8 +478,8 @@ impl Ref {
         self.read(|content| content.read_persisted())
     }
 
-    /// `writePersisted`. False when `payload`, or some of it, is not something the field can hold. That
-    /// part of it is as it was.
+    /// `writePersisted`. False when `payload`, or some of it, is not something the field can hold. An
+    /// object keeps those of its fields as they were, and a list or a map is [without](decode) those parts.
     ///
     /// This does not mark it. The next [`update`](Self::update) notices, as it does whatever else
     /// writes to the field.

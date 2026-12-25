@@ -58,7 +58,7 @@ use crate::syncdata::accessor::Accessor;
 use crate::syncdata::r#ref::{FieldContent, ObjectContent, Ref};
 use crate::syncdata::rpc::{BoundRpc, RpcMethod};
 use crate::syncdata::storage::{FieldUpdateListener, ManagedStorage};
-use crate::syncdata::value::encode;
+use crate::syncdata::value::{decode, encode};
 use crate::syncdata::var::{ReadOnlyManaged, Var};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -100,7 +100,8 @@ pub trait DynManagedKey<H> {
         self.create_ref(holder).read_persisted()
     }
 
-    /// Write the field back into `holder`. One that cannot hold `value` stays as it is.
+    /// Write the field back into `holder`. One that cannot hold `value` stays as it is, and a list goes
+    /// without what is [unreadable](decode) in it.
     fn set_value(&self, holder: &Rc<RefCell<H>>, value: Value) {
         self.create_ref(holder).write_persisted(&value);
     }
@@ -280,7 +281,7 @@ where
     fn set_value(&self, holder: &Rc<RefCell<H>>, value: Value) {
         if self.managed.is_some() {
             self.create_ref(holder).write_persisted(&value);
-        } else if let (Some(set), Ok(decoded)) = (&self.set, serde_json::from_value::<T>(value)) {
+        } else if let (Some(set), Some((decoded, _))) = (&self.set, decode(&value)) {
             set(holder, decoded);
         }
     }
@@ -615,6 +616,22 @@ mod tests {
         assert_eq!(refs[1].persisted_key(), "lbl");
         assert!(refs[1].write_persisted(&json!("hi")));
         assert_eq!(holder.borrow().label, "hi");
+    }
+
+    #[test]
+    fn a_list_is_written_without_what_is_unreadable_in_it() {
+        type Slots = Rc<RefCell<Vec<Option<i32>>>>;
+        let key = ManagedKey::new(
+            "slots",
+            |s: &Slots| s.borrow().clone(),
+            Some(|s: &Slots, v| *s.borrow_mut() = v),
+            Accessor::unique(),
+        );
+        let slots = Slots::default();
+        key.set_value(&slots, json!([1, "x", 3]));
+        assert_eq!(*slots.borrow(), [Some(1), None, Some(3)]);
+        assert!(!key.create_ref(&slots).write_persisted(&json!(["x", 5])));
+        assert_eq!(*slots.borrow(), [None, Some(5)], "though it says that something was");
     }
 
     #[test]

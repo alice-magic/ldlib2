@@ -687,6 +687,7 @@ impl Dock {
     /// view of a name once. Panes whose views are gone are still there, until [`Self::trim`].
     pub fn load(&mut self, layout: &LayoutNode, mut take: impl FnMut(&str) -> Option<ViewId>) {
         self.root = self.build(layout, 0, &mut take);
+        settle_anchors(&mut self.root, &mut Vec::new(), &mut Vec::new());
         self.maximized = None;
     }
 
@@ -766,6 +767,26 @@ impl Dock {
             }
         }
     }
+}
+
+/// `createChildForConfig` — an anchor is one window's. When a layout gives it to several, it is that of the
+/// last one, for Java moves it there, but never that of one in another. `around` are the anchors of the
+/// windows `node` is in, and `after` those of the ones that come after it.
+fn settle_anchors(node: &mut Node, around: &mut Vec<String>, after: &mut Vec<String>) {
+    let taken = |anchor: &String| around.contains(anchor) || after.contains(anchor);
+    if node.anchor.as_ref().is_some_and(taken) {
+        node.anchor = None;
+    }
+    let own = node.anchor.clone();
+    around.extend(own.clone());
+    if let Content::Split(split) = &mut node.content {
+        settle_anchors(&mut split.second, around, after);
+        settle_anchors(&mut split.first, around, after);
+    }
+    if own.is_some() {
+        around.pop();
+    }
+    after.extend(own);
 }
 
 /// `None` for what is no share at all. A saved zero is one of a window that was never laid out.
@@ -955,6 +976,23 @@ mod tests {
             ..Place::new("other")
         };
         assert_eq!(dock.at(&corner), dock.at(&Place::new(RIGHT)));
+    }
+
+    #[test]
+    fn an_anchor_that_is_named_again_goes_to_the_last_that_is_not_in_another() {
+        let pane = |anchor: &str| LayoutNode::pane(anchor);
+        let split = |first, second| LayoutNode::split(Axis::Horizontal, 50.0, first, second);
+        let within = LayoutNode {
+            anchor_id: Some(LEFT.to_owned()),
+            ..split(pane(LEFT), pane(CENTER))
+        };
+        for (layout, expected) in [
+            (split(pane(RIGHT), pane(RIGHT)), "[- | right:-]"),
+            (within.clone(), "left:[- | center:-]"),
+            (split(within, pane(LEFT)), "[[- | center:-] | left:-]"),
+        ] {
+            assert_eq!(shape(&Dock::from_layout(&layout, |_| None).root), expected);
+        }
     }
 
     #[test]

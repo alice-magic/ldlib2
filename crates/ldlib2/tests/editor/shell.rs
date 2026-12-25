@@ -412,10 +412,9 @@ fn editor_layout_anchors() {
     });
 }
 
-/// `EditorLayoutAnchorScenario`: "one window carries the right anchor". `Dock::build` gives it to both. New views
-/// then go to the first, and the second, empty and anchored, is there for good.
+/// `EditorLayoutAnchorScenario`: "one window carries the right anchor". With two of them new views would go to
+/// the first, and the second, empty and anchored, would be there for good.
 #[test]
-#[ignore = "port differs: a layout that names an anchor twice gives it to two windows"]
 fn an_anchor_has_one_window() {
     scenario("editor_layout_anchor_twice", |t| {
         let desk = test_editor(t)?;

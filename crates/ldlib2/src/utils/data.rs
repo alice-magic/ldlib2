@@ -41,8 +41,9 @@ pub type BlockPos = IVec3;
 pub type CompoundTag = Map<String, Value>;
 
 /// `net.minecraft.core.Direction`, in the Java ordinal order. [`Direction::nearest`] breaks its ties
-/// by that order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// by that order. It is saved as its `getSerializedName`, `"north"`, also as the key of a map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     Down,
     Up,

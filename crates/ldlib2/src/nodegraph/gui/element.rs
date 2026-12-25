@@ -36,6 +36,7 @@ use super::command::CommandError;
 use super::draw::{DrawItem, paint};
 use super::viewport::ViewportStyle;
 use crate::gui::ui::elements::controls::Button;
+use crate::gui::ui::elements::library::LibraryLook;
 use crate::gui::ui::elements::{Bindable, Bound, Toolkit};
 use crate::gui::ui::rendering::GuiContext;
 use crate::gui::ui::style::properties::PropertyRegistry as P;
@@ -69,6 +70,8 @@ pub struct GraphCanvas {
     is_restyled: Cell<bool>,
     /// Whether the nodes are laid out here.
     has_nodes: bool,
+    /// `itemLibrary`, as far as it outlives its window.
+    pub(super) library_look: Rc<LibraryLook>,
 }
 
 impl GraphCanvas {
@@ -87,6 +90,7 @@ impl GraphCanvas {
             own: RefCell::default(),
             is_restyled: Cell::new(true),
             has_nodes: false,
+            library_look: Rc::default(),
         }
     }
 

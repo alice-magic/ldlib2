@@ -54,6 +54,12 @@
 //! Data from the other side, or from a file, can be anything. Writing it returns false where Java
 //! throws, a field that cannot hold what it is given stays as it was, and [`wire::Reader`] neither nests
 //! nor allocates without a limit.
+//!
+//! A list or a map is not one thing in this. What cannot be read in it is null, or left out where there is
+//! no null, and the rest is [read](value::decode): an entry is not worth a whole list, which would be saved
+//! empty the next time. That is what `CollectionAccessor` and `MapAccessor` do for the values of a
+//! `PrimitiveAccessor`. For those of a `CustomDirectAccessor`, such as an `ItemStack`, they throw in the
+//! middle of it, and nothing after it is loaded. Here all are treated as the first.
 
 pub mod accessor;
 pub mod bitset;
@@ -89,6 +95,6 @@ pub use r#ref::{Content, FieldContent, MarkListener, ObjectContent, Ref};
 pub use rpc::{BoundRpc, RpcArgMeta, RpcError, RpcMethod, RpcMethodMeta, RpcSender};
 pub use storage::{FieldManagedStorage, FieldUpdateListener, ManagedStorage, MultiManagedStorage};
 pub use subscription::Subscription;
-pub use value::encode;
+pub use value::{decode, encode};
 pub use var::{ArrayVar, ReadOnlyManaged, Var};
 pub use wire::{Reader, Writer};

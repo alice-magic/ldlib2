@@ -40,10 +40,6 @@
 //!   Somebody has to look at those. They would have caught a part that no stylesheet has a colour for, and lines
 //!   that jump while one zooms.
 //! - The nodes of a `TestGraph` that hold items, blocks and directions.
-//!
-//! # Where the port differs
-//!
-//! Three tests are ignored. They ask for what Java does, and the port does not. Run them with `--ignored`.
 
 mod arranging;
 mod blocks;

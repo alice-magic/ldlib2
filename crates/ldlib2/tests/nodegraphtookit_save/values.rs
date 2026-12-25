@@ -17,8 +17,7 @@
 //! | `evolutionCodecToDifferentCodec` | the default, and its wires are cut | the value |
 //!
 //! That is the better answer as long as the file has the value itself. When the old codec wrote something
-//! else, it is wrong, and `a_saved_form_is_not_taken_for_a_value` is what is left of Java's claim. It is
-//! ignored, because it fails.
+//! else, the file says so and the answer is Java's: see `a_saved_form_is_not_taken_for_a_value`.
 
 use glam::{DVec3, Vec2};
 use ldlib2::nodegraph::*;
@@ -237,7 +236,6 @@ mod evolution {
     /// `evolutionCodecToNoCodec`, with a codec whose saved form is not the value: it writes the text
     /// `"saved"`, and nobody can make a `CodecValue` of that any more.
     #[test]
-    #[ignore = "port differs: what a lost codec wrote is taken for the value when the type has no editor"]
     fn a_saved_form_is_not_taken_for_a_value() {
         let value = json!({"a": 7, "b": "saved"});
         let held = evolve("EvCodecValueBNode", value, "EvNoCodecNode");

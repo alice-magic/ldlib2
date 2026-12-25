@@ -166,6 +166,9 @@ impl EditorWindows {
             place.map(|place| minimized.remove(place).1)
         };
         if let Some(element) = put_away {
+            if let Some(window) = element.widget::<EditorWindow>() {
+                window.restore_if_it_was();
+            }
             return element;
         }
         let window = EditorWindow {
@@ -573,7 +576,12 @@ impl EditorWindow {
             appearance = appearance.with_window(placement.position(), placement.size());
         }
         page.set(appearance);
-        editor.save_settings();
+        if is_own == self.os_window().is_some() {
+            editor.save_settings();
+        } else {
+            // It is closed or put away. Applied now, its scale would be the game's.
+            editor.write_settings();
+        }
     }
 
     /// Takes the window of the system down. Where it was is remembered with `editor`.
@@ -675,11 +683,16 @@ impl EditorWindow {
         self.host.show_screen(&own);
         self.leave_os_window(current.widget(), false);
         self.is_moving.set(false);
+        self.restore_if_it_was();
+        self.refresh();
+        true
+    }
+
+    /// `backInGameWindow` — makes it the box again that it was before it had a window of its own.
+    fn restore_if_it_was(&self) {
         if self.was_restored.replace(false) {
             self.restore();
         }
-        self.refresh();
-        true
     }
 
     /// `hideHost` — takes down whatever it is shown in.

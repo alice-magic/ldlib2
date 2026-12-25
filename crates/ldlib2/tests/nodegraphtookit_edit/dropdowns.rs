@@ -217,7 +217,6 @@ fn a_list_is_as_wide_as_its_selector_is_seen() {
 /// The part of the scenario that opens the dialog of an `HDRColorConfigurator`, 60 wide and seen twice as wide.
 /// It has to be between 100 and 150 as well, so 120 is one of the widths that can tell.
 #[test]
-#[ignore = "port differs: the panel of a colour is as wide as its swatch is laid out, not as its row is seen"]
 fn the_panel_of_a_color_is_as_wide_as_its_row_is_seen() {
     pass("hdr color", |t| {
         let desk = Desk::new(t, graph(), None);
@@ -269,8 +268,6 @@ fn a_list_on_a_node_is_as_wide_as_the_node_is_zoomed() {
         let option = desk.with(|_, graph| graph.node(node).unwrap().option_key("enum"));
         let part = NodePart::Value(ValuePlace::Port(option.clone()));
         let mut widths = Vec::new();
-        // The screen has half the pixels of Java's, and from there no value would be told apart.
-        desk.canvas.style().set(P::LOD_ENABLED, false);
         for scale in [2.0, 0.4] {
             desk.with(|view, _| {
                 view.viewport.set_scale(scale);

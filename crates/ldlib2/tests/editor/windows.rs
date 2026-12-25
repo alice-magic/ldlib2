@@ -183,11 +183,9 @@ fn editor_close_gui_scale() {
 }
 
 /// The same, "closing an editor in its own window leaves the game's scale alone", for one whose window has a
-/// scale. `EditorWindow::leave_os_window` has the settings applied to remember where the window was, and by then
-/// it is in none: so the scale goes to the game's, and nothing takes it back. Java's `rememberBounds` applies
-/// nothing.
+/// scale, and for putting it away. Where the window was is remembered once it is gone, and settings that are
+/// applied then have nowhere to go but the game's.
 #[test]
-#[ignore = "port differs: closing an editor in its own window gives its scale to the game's"]
 fn a_scale_of_its_own_goes_with_its_window() {
     let test = Fixture::new();
     let desktop = &test.desktop;
@@ -202,6 +200,10 @@ fn a_scale_of_its_own_goes_with_its_window() {
         (desktop.window().place.get().scale, desktop.scale.get()),
         (1, GAME_SCALE)
     );
+    assert!(own.minimize());
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+    assert_eq!(test.show(), window);
+    assert_eq!(desktop.window().place.get().scale, 1, "it still has it");
     own.close_window();
     assert_eq!(desktop.scale.get(), GAME_SCALE);
 }
@@ -277,11 +279,9 @@ fn editor_dock_host() {
     assert!(removals.get() > 0 && test.show() != next);
 }
 
-/// `EditorDockMenuHostScenario`: "minimized from its own window, it is restored as it was before popping out".
-/// `EditorWindows::open` gives back a window that is maximized, for that is what `pop_out` made of it, and forgets
-/// that it was not. Java's `open` goes through `backInGameWindow`.
+/// `EditorDockMenuHostScenario`: "minimized from its own window, it is restored as it was before popping out",
+/// which maximized it.
 #[test]
-#[ignore = "port differs: a restored editor minimized from its own window comes back maximized"]
 fn a_window_minimized_from_its_own_is_restored() {
     let test = Fixture::new();
     let window = test.show();

@@ -30,8 +30,7 @@
 //!
 //! # Where the port is not what Java's test says
 //!
-//! The test says what Java's does and is ignored, with a reason that begins with "port differs". Run them with
-//! `--ignored`. Where a header in `src` says that something is meant to be different, the test is of what that
+//! Only where a header in `src` says that something is meant to be different, and then the test is of what that
 //! header promises.
 //!
 //! # What was dropped

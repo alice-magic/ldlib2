@@ -222,7 +222,7 @@ impl EditorSettings {
 
         let tools = kit.clone();
         let list = TreeList::new(kit, move |node: &TreeNode<String, Pages>| {
-            tools.text_row(node.key().as_str())
+            tools.tree_text_row(node.key().as_str())
         });
         let list = kit.element(list);
         list.layout().width(FULL).height(FULL);
@@ -444,6 +444,11 @@ mod tests {
         let ui = bench.kit.run(&root, 350, 260, "");
         type Tree = TreeList<TreeNode<String, Pages>>;
         let tree = parts::<Tree>(&panel).remove(0);
+        ui.settle();
+        for row in tree.children() {
+            let width = row.children()[1].size().x;
+            assert!(width > 0.0, "the name of a page has the room there is");
+        }
         let select = |page: &str| {
             let node = settings.tree().child(&page.to_owned()).unwrap();
             // The tree there is has nodes of its own.

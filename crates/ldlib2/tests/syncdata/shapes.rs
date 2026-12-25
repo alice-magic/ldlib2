@@ -19,10 +19,10 @@ use ldlib2::syncdata::{
     Accessor, DynManagedKey, FieldHolder, ManagedKey, PersistManagedHolder, PersistedSerializable,
     ReadOnlyManaged, Reader, Writer,
 };
-use ldlib2::utils::data::{BlockPos, ItemStack};
+use ldlib2::utils::data::{BlockPos, Direction, ItemStack};
 use ldlib2::utils::persisted_parser::PersistedParser;
 
-use crate::probe::{Probe, Shared, Side, key, maybe_packed_pos, packed_pos, stack};
+use crate::probe::{Probe, Shared, key, maybe_packed_pos, packed_pos, stack};
 
 // ---- a codec of one's own ----
 
@@ -283,7 +283,7 @@ fn round_trip<H: Clone + 'static>(parser: &Rc<PersistedParser<H>>, from: &H, int
 struct Maps {
     string_int: HashMap<String, i32>,
     string_stack: HashMap<String, ItemStack>,
-    dir_vec: HashMap<Side, Vec3>,
+    dir_vec: HashMap<Direction, Vec3>,
     string_nested: HashMap<String, Nested>,
     string_list: HashMap<String, Vec<BlockPos>>,
     list: Vec<Nested>,
@@ -305,14 +305,14 @@ fn map<V, const N: usize>(entries: [(&str, V); N]) -> HashMap<String, V> {
 }
 
 /// `normal()` of `Direction`.
-fn sides() -> HashMap<Side, Vec3> {
+fn sides() -> HashMap<Direction, Vec3> {
     HashMap::from([
-        (Side::Down, Vec3::NEG_Y),
-        (Side::Up, Vec3::Y),
-        (Side::North, Vec3::NEG_Z),
-        (Side::South, Vec3::Z),
-        (Side::West, Vec3::NEG_X),
-        (Side::East, Vec3::X),
+        (Direction::Down, Vec3::NEG_Y),
+        (Direction::Up, Vec3::Y),
+        (Direction::North, Vec3::NEG_Z),
+        (Direction::South, Vec3::Z),
+        (Direction::West, Vec3::NEG_X),
+        (Direction::East, Vec3::X),
     ])
 }
 
@@ -321,7 +321,7 @@ fn stale() -> Maps {
     Maps {
         string_int: map([("garbage", 999)]),
         string_stack: map([("garbage", stack("dirt", 1))]),
-        dir_vec: HashMap::from([(Side::Up, Vec3::ZERO)]),
+        dir_vec: HashMap::from([(Direction::Up, Vec3::ZERO)]),
         string_nested: map([("old", nested(99, "X"))]),
         string_list: map([("old", vec![BlockPos::splat(99)])]),
         list: vec![nested(99, "stale")],

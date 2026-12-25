@@ -130,6 +130,26 @@ struct DescriptionResize {
 /// What is told once something was picked, or nothing was.
 type Finished<T> = Box<dyn FnOnce(Option<T>)>;
 
+/// How large a panel is, and what it says about things. Java has one panel for as long as its host lives.
+/// Whoever makes a new one each time keeps this, for the next to open [as the last was
+/// left](ItemLibraryPanel::with_look).
+#[derive(Debug)]
+pub struct LibraryLook {
+    size: Cell<Vec2>,
+    description_width: Cell<f32>,
+    zoom: Cell<f32>,
+}
+
+impl Default for LibraryLook {
+    fn default() -> Self {
+        Self {
+            size: Cell::new(Vec2::new(150.0, 200.0)),
+            description_width: Cell::new(150.0),
+            zoom: Cell::new(1.0),
+        }
+    }
+}
+
 /// `ItemLibraryPanel`. In no UI until it is [shown](Self::show), and then in the root of one. Whoever opens
 /// it holds it.
 pub struct ItemLibraryPanel<T: ILibraryItem> {
@@ -165,8 +185,7 @@ pub struct ItemLibraryPanel<T: ILibraryItem> {
     /// and the first as high as that is drawn.
     zoom_frame: UIElement,
     zoomed: UIElement,
-    description_width: Cell<f32>,
-    zoom: Cell<f32>,
+    look: Rc<LibraryLook>,
     is_on_right: Cell<bool>,
     /// `descriptionSidePinned`.
     is_pinned: Cell<bool>,
@@ -243,8 +262,7 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
             zoom_out: zoom_button("out", "-", "ldlib.gui.item_library.description_zoom_out"),
             zoom_frame: kit.element(Plain),
             zoomed: kit.element(Plain),
-            description_width: Cell::new(150.0),
-            zoom: Cell::new(1.0),
+            look: Rc::default(),
             is_on_right: Cell::new(true),
             is_pinned: Cell::new(false),
             selected: RefCell::new(None),
@@ -252,6 +270,14 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
             kit: kit.clone(),
             own: Own::default(),
             hooks,
+        }
+    }
+
+    /// The same, as another with this `look` was left. What is changed about it is for the next one, too.
+    pub fn with_look(self, look: &Rc<LibraryLook>) -> Self {
+        Self {
+            look: Rc::clone(look),
+            ..self
         }
     }
 
@@ -513,6 +539,7 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
 
     /// `setPopupSize`.
     pub fn set_size(&self, size: Vec2) -> &Self {
+        self.look.size.set(size);
         if let Some(own) = self.own.get() {
             let layout = own.layout().at(StyleOrigin::Important);
             layout.width(size.x).height(size.y);
@@ -544,7 +571,7 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
         else {
             return;
         };
-        let (size, width) = (own.size(), self.description_width.get());
+        let (size, width) = (own.size(), self.look.description_width.get());
         let bar = self.zoom_bar.size().x;
         if !self.is_pinned.get() {
             let end = own.position().x + size.x + width + bar;
@@ -563,21 +590,21 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
 
     /// `setDescriptionWidth`.
     pub fn set_description_width(&self, width: f32) -> &Self {
-        self.description_width.set(width);
+        self.look.description_width.set(width);
         self.place_description();
         self
     }
 
     /// `getDescriptionZoom`.
     pub fn description_zoom(&self) -> f32 {
-        self.zoom.get()
+        self.look.zoom.get()
     }
 
     /// `setDescriptionZoom` — how much larger a description is drawn than it was made, up to twice. Its text
     /// wraps earlier for it. That stays for the next one.
     pub fn set_description_zoom(&self, zoom: f32) -> &Self {
         let zoom = zoom.clamp(1.0, MAX_ZOOM);
-        self.zoom.set(zoom);
+        self.look.zoom.set(zoom);
         let width = Length::Percent(100.0 / zoom);
         let important = StyleOrigin::Important;
         self.zoomed.layout().at(important).width(width);
@@ -597,7 +624,7 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
 
     /// `updateDescriptionZoomFrame`.
     fn fit_zoom_frame(&self) {
-        let height = self.zoomed.size().y * self.zoom.get();
+        let height = self.zoomed.size().y * self.look.zoom.get();
         let layout = self.zoom_frame.layout().at(StyleOrigin::Important);
         layout.min_height(height);
     }
@@ -637,7 +664,7 @@ impl<T: ILibraryItem> ItemLibraryPanel<T> {
         };
         let (icon, size) = handle.icon();
         let drag = DescriptionResize {
-            width: self.description_width.get(),
+            width: self.look.description_width.get(),
             is_right: self.is_on_right.get(),
         };
         event.current.start_drag(Drag::new(drag, icon).sized(size));
@@ -720,7 +747,7 @@ impl<T: ILibraryItem> Widget for ItemLibraryPanel<T> {
         layout
             .at(StyleOrigin::Important)
             .position_type(Position::Absolute);
-        self.set_size(Vec2::new(150.0, 200.0));
+        self.set_size(self.look.size.get());
         element.style().set_background(texture(skin::BORDER1_RT1));
         // On the root, as a menu is, and so above a dialog it is opened from.
         element.style().set_z_index(100);
@@ -790,7 +817,7 @@ impl<T: ILibraryItem> Widget for ItemLibraryPanel<T> {
             layout.position_type(Position::Absolute);
             set_shown(part, false);
         }
-        self.set_description_zoom(1.0);
+        self.set_description_zoom(self.look.zoom.get());
         for part in [
             &self.head,
             &self.field,

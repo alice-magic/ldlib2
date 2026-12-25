@@ -323,6 +323,13 @@ impl TypeHandles {
         (!held.is_null()).then_some(held)
     }
 
+    /// Whether there is a codec or an editor to tell what a value of this type is and what is not.
+    fn can_tell(&self, handle: &TypeHandle) -> bool {
+        self.get(handle).is_some_and(|info| {
+            info.codec.is_some() || self.editors.find_by_type(&info.desc).is_some()
+        })
+    }
+
     /// The saved form of a `handle` as its own codec or editor reads it.
     pub fn read(&self, handle: &TypeHandle, saved: &Value) -> Option<Value> {
         match self.get(handle).and_then(|info| info.codec.as_ref()) {
@@ -399,13 +406,17 @@ impl Constant {
         true
     }
 
-    /// `serializeConstant`. A value its codec refuses is left out.
+    /// `serializeConstant`. A value its codec refuses is left out, and one it made something else of is
+    /// marked as such.
     pub fn save(&self) -> Value {
         let mut out = Map::new();
         out.insert("type".into(), json!(self.type_handle));
         if self.serialized {
             for (key, value) in [("value", &self.value), ("defaultValue", &self.default)] {
                 if let Some(saved) = self.encode(value) {
+                    if saved != *value {
+                        out.insert(ENCODED.into(), json!(true));
+                    }
                     out.insert(key.into(), saved);
                 }
             }
@@ -425,12 +436,17 @@ impl Constant {
     /// `None` when the save does not say the type.
     pub fn load(saved: &Value, types: &TypeHandles) -> Option<Self> {
         let type_handle = saved_type(saved)?;
+        // Of a type nobody knows it is kept as it is, for when somebody does.
+        let is_lost = is_encoded(saved)
+            && types.get(&type_handle).is_some()
+            && !types.can_tell(&type_handle);
         let mut constant = Self::new(type_handle, types);
         for key in ["defaultValue", "value"] {
             let Some(saved) = saved.get(key) else {
                 continue;
             };
-            match types.read(&constant.type_handle, saved) {
+            let read = types.read(&constant.type_handle, saved);
+            match read.filter(|_| !is_lost) {
                 Some(value) if key == "value" => constant.value = value,
                 Some(value) => constant.default = value,
                 None => constant.read_failed = true,
@@ -453,15 +469,18 @@ impl Constant {
         if !self.serialized {
             return self;
         }
+        // With nobody to refuse it, what a codec wrote that is gone would pass for a value.
+        let is_lost = is_encoded(saved) && !types.can_tell(&from);
+        let by_type = || types.read(&from, raw).filter(|_| !is_lost);
         if !types.is_assignable(&from, &self.type_handle) {
-            if let Some(value) = types.read(&from, raw) {
+            if let Some(value) = by_type() {
                 self.convert(&value, types, adapt);
             }
             return self;
         }
         let decoded = self.codec.as_ref().and_then(|codec| codec.decode(raw));
         let reading = decoded.or_else(|| {
-            let value = types.read(&from, raw)?;
+            let value = by_type()?;
             let accepted = self.codec.as_ref().is_none_or(|codec| codec.takes(&value));
             accepted.then_some(value)
         });
@@ -521,6 +540,14 @@ impl Constant {
 
 fn saved_type(saved: &Value) -> Option<TypeHandle> {
     saved.get("type")?.as_str().map(TypeHandle::new)
+}
+
+/// Says in a saved constant that a codec made something else of its value. Java's has no need of it: there a
+/// type without an accessor cannot be read at all.
+const ENCODED: &str = "encoded";
+
+fn is_encoded(saved: &Value) -> bool {
+    saved.get(ENCODED) == Some(&Value::Bool(true))
 }
 
 #[cfg(test)]
@@ -655,6 +682,37 @@ mod tests {
             let lost = restore(lost);
             assert_eq!((&lost.value, lost.read_failed), (&json!("d"), true));
         }
+    }
+
+    /// What there is without the codec: a type nobody can check, one with an editor, and one that is not there.
+    #[test]
+    fn what_a_lost_codec_wrote_is_no_value() {
+        const LOOSE: TypeHandle = TypeHandle::of("Loose");
+        let types_with = |codec| {
+            let mut types = types();
+            let loose = TypeInfo::new(TypeDesc::Named("Loose"), "Loose", json!("d"));
+            assert!(types.register(LOOSE, TypeInfo { codec, ..loose }));
+            types
+        };
+        let (with, without) = (types_with(Some(own_codec())), types_with(None));
+        let mut constant = Constant::new(LOOSE, &with);
+        constant.value = json!("kept");
+        let saved = constant.save();
+        assert_eq!(Constant::load(&saved, &with).unwrap().value, json!("kept"));
+        let lost = Constant::load(&saved, &without).unwrap();
+        assert_eq!((&lost.value, lost.read_failed), (&json!("d"), true));
+        let port = Constant::new(LOOSE, &without).restored(&saved, &without, &nothing);
+        assert_eq!((&port.value, port.read_failed), (&json!("d"), true));
+
+        // It may be back the next time.
+        let unknown = Constant::load(&saved, &types()).unwrap();
+        assert!(!unknown.read_failed);
+        let again = Constant::load(&unknown.save(), &with).unwrap();
+        assert_eq!(again.value, json!("kept"));
+        // A codec that changes nothing leaves nothing to lose.
+        let plain = Constant::new(LOOSE, &without).with_default(json!("kept"));
+        assert_eq!(plain.save().get(ENCODED), None);
+        assert_eq!(Constant::load(&plain.save(), &without), Some(plain));
     }
 
     #[test]

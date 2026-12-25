@@ -264,19 +264,24 @@ fn a_node_is_described_beside_the_library_as_large_as_one_likes() {
 }
 
 /// *The zoom survives the reopen.* In Java a view has one library for as long as it lives, and it is as large as
-/// it was made and says things as large as was wanted.
+/// it was made and says things as large as was wanted. Here the canvas remembers that.
 #[test]
-#[ignore = "port differs: library::open makes a new panel each time, and forgets the zoom of its description"]
 fn a_library_opens_as_it_was_left() {
     pass("reopen the library", |t| {
         let desk = open(t, "a graph", graph())?;
         let library = open_library(t, &desk, Vec2::new(120.0, 70.0))?;
         let panel = library.widget::<LibraryPanel>().unwrap();
         panel.set_description_zoom(1.5);
+        panel.set_description_width(180.0);
+        panel.set_size(Vec2::new(170.0, 210.0));
         panel.hide();
         let library = open_library(t, &desk, Vec2::new(300.0, 70.0))?;
         let panel = library.widget::<LibraryPanel>().unwrap();
         t.check_equals("the zoom", 1.5, panel.description_zoom());
+        t.check_equals("its size", Vec2::new(170.0, 210.0), library.size());
+        select(t, &library, "test_description")?;
+        let width = panel.description.size().x;
+        t.check_equals("and that of the description", 180.0, width);
         Ok(())
     });
 }

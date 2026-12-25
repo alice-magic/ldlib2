@@ -197,9 +197,9 @@ fn a_port_goes_with_its_editor() {
 
 /// `GraphViewLodScenario` — how much is drawn goes by how many pixels a unit is, and it all comes back.
 ///
-/// The game of the harness says that a unit is one pixel, so a zoom is a pixel scale in here. That it should not
-/// is [`a_canvas_goes_by_the_pixels_of_the_run`]. What Java looks at pictures for is asked of what is drawn: nodes by their titles, and wires. The sweep of the
-/// grid through one of its levels was for the eye alone, and is dropped. It would have caught lines that jump.
+/// The scales are in pixels, as Java's `zoomToPixelScale` has them. What Java looks at pictures for is asked of what
+/// is drawn: nodes by their titles, and wires. The sweep of the grid through one of its levels was for the eye
+/// alone, and is dropped. It would have caught lines that jump.
 #[test]
 fn less_is_drawn_from_afar_and_all_of_it_from_near() {
     const GRID: usize = 6;
@@ -229,11 +229,11 @@ fn less_is_drawn_from_afar_and_all_of_it_from_near() {
         let zoom = |t: &mut ldlib2::uitest::TestContext, scale: f32| {
             desk.with(|view, _| {
                 let middle = view.viewport.to_canvas(view.viewport.area.center());
-                view.viewport.set_scale(scale);
+                view.viewport.set_scale(scale / view.viewport.gui_scale);
                 view.viewport.center_on(middle);
             });
             t.frames(2)?;
-            let now = desk.with(|view, _| view.viewport.scale());
+            let now = desk.with(|view, _| view.viewport.scale() * view.viewport.gui_scale);
             t.check(&format!("the scale is {scale}"), (now - scale).abs() < 0.02);
             Ok::<_, ldlib2::uitest::Failure>(())
         };
@@ -269,9 +269,8 @@ fn less_is_drawn_from_afar_and_all_of_it_from_near() {
 }
 
 /// `zoomToPixelScale` of the same scenario, which divides by the scale of the window and then asks the canvas
-/// whether it agrees, to find just this.
+/// whether it agrees.
 #[test]
-#[ignore = "port differs: HarnessGame has no gui_scale, so a canvas takes a run at scale 2 for one at 1"]
 fn a_canvas_goes_by_the_pixels_of_the_run() {
     pass("lod by pixels", |t| {
         let mut graph = graph();

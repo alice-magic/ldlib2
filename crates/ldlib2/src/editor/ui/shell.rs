@@ -721,6 +721,11 @@ impl Editor {
         }
     }
 
+    /// `saveAllSettingsToFile` alone, for what the editor is not to go by now.
+    pub(super) fn write_settings(&self) {
+        self.complain(self.settings.save_to_file());
+    }
+
     /// `openSettingsPanel`. `None` outside of a UI.
     pub fn open_settings(&self) -> Option<UIElement> {
         let own = self.own.get()?;

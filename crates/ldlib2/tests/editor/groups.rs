@@ -87,11 +87,9 @@ fn is_marked(tab: &UIElement) -> bool {
     tab.has_class("__selected__")
 }
 
-/// `ResourceViewGroupsScenario`: "the third resource joined the group by its id alone". `ResourceGroup` of
-/// `resource_view` compares its title as well, and that of `resource::library` does not. So a group that is
-/// given another name is a second tab, with the same `group:alpha` in the saved order.
+/// `ResourceViewGroupsScenario`: "the third resource joined the group by its id alone". The first name it is
+/// given is the one on its tab.
 #[test]
-#[ignore = "port differs: a group with the same id and another title is another tab"]
 fn a_group_is_its_id() {
     scenario("resource_view_group_id", |t| {
         let desk = open(t)?;
@@ -107,10 +105,9 @@ fn a_group_is_its_id() {
     });
 }
 
-/// `ResourceViewGroupsScenario`: "the tab, still under the mouse, keeps its tooltip off the rows". Nothing in
-/// `resource_view` takes it away while the panel is open, and it is drawn over the panel beside the tab.
+/// `ResourceViewGroupsScenario`: "the tab, still under the mouse, keeps its tooltip off the rows", which would be
+/// drawn over the panel beside it.
 #[test]
-#[ignore = "port differs: the tab of an open group shows its tooltip over the panel"]
 fn an_open_group_says_nothing_over_its_panel() {
     scenario("resource_view_group_tooltip", |t| {
         let desk = open(t)?;

@@ -1488,7 +1488,10 @@ impl UIElement {
             scissor,
         };
         let (min, max) = project(&frame.pose, position, position + frame.size);
-        let is_seen = is_inside || is_on_screen(min, max, scissor);
+        // Java has `drawContents` called for what is culled as well, for whoever overrides that.
+        let is_seen = is_inside
+            || self.0.widget.overrides().draws_outside_box
+            || is_on_screen(min, max, scissor);
         if is_seen {
             paint(DrawPhase::Begin, self, &frame);
         }
@@ -2943,7 +2946,7 @@ impl ModularUI {
     }
 
     /// `getTooltipTexts` — the tooltips for what is under the pointer, or for the nearest thing around
-    /// it that has any. None are shown while something is dragged.
+    /// it that has any. None are shown while something is dragged, nor when a listener answers with no lines.
     pub fn tooltips(&self) -> Option<Vec<String>> {
         if self.is_dragging() {
             return None;
@@ -2952,6 +2955,7 @@ impl ModularUI {
         hovered
             .ancestors()
             .find_map(|element| element.hover_tooltips())
+            .filter(|lines| !lines.is_empty())
     }
 
     // ---- the keyboard ----

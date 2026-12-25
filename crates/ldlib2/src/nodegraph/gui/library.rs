@@ -21,7 +21,7 @@
 //!
 //! A shelf lives as long as one window. In Java there is one window for the life of the view, and half
 //! of the class is putting the ports under the nodes when it opens and taking them out again when it
-//! closes.
+//! closes. What the user did to that window, how large it and its descriptions are, the canvas keeps.
 //!
 //! **Deviation.** A wire that hangs from a reroute point is only offered what fits all that is on the
 //! other side of it. Java looks at one of them, and the graph then refuses.
@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use super::canvas::{GraphView, Request};
 use super::command::{Command, Connection, LooseEnd, NewNode, NodeSource};
+use super::element::GraphCanvas;
 use super::link::CanvasLink;
 use crate::gui::texture::Icons;
 use crate::gui::ui::elements::Toolkit;
@@ -437,7 +438,9 @@ pub fn open(
         Request::Library { position, .. } => link.to_ui(*position)?,
         _ => ui.pointer(),
     };
-    let element = kit.element(LibraryPanel::new(kit, Hooks { classes, describe }));
+    let panel = LibraryPanel::new(kit, Hooks { classes, describe });
+    let look = &canvas.widget::<GraphCanvas>()?.library_look;
+    let element = kit.element(panel.with_look(look));
     let panel = element.widget::<LibraryPanel>()?;
     for (label, text) in [
         (&panel.title, shelf.title.as_str()),

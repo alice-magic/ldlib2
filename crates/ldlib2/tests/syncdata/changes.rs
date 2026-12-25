@@ -13,9 +13,9 @@ use ldlib2::syncdata::{
     Accessor, ClosureMark, ContentVersion, ContentVersionMark, EncodedMark, FieldHolder, KeyFlags,
     ManagedObjectKey, ManagedStorage, MarkFn, MarkStrategies, PersistManagedHolder, SyncHolder,
 };
-use ldlib2::utils::data::{BlockPos, BlockState, ItemStack};
+use ldlib2::utils::data::{BlockPos, BlockState, Direction, ItemStack};
 
-use crate::probe::{Items, Part, Probe, Shared, Side, Tank, key, stack};
+use crate::probe::{Items, Part, Probe, Shared, Tank, key, stack};
 
 /// `Probe` of `SyncChangeDetectionTest` — a field of every kind there is.
 struct Kinds {
@@ -25,7 +25,7 @@ struct Kinds {
     double_value: f64,
     bool_value: bool,
     text: String,
-    facing: Side,
+    facing: Direction,
     owner: Uuid,
     state: BlockState,
     stack: ItemStack,
@@ -37,9 +37,9 @@ struct Kinds {
     strings: Vec<Option<String>>,
     integers: Vec<i32>,
     positions: Vec<BlockPos>,
-    directions: Vec<Side>,
+    directions: Vec<Direction>,
     scores: HashMap<String, i32>,
-    items_by_side: HashMap<Side, String>,
+    items_by_side: HashMap<Direction, String>,
     items: Items,
     tank: Tank,
     tanks: [Tank; 2],
@@ -77,7 +77,7 @@ fn kinds() -> Kinds {
         double_value: 0.0,
         bool_value: false,
         text: "text".into(),
-        facing: Side::North,
+        facing: Direction::North,
         owner: Uuid::from_u64_pair(1, 2),
         state: BlockState::of("minecraft:stone"),
         stack: stack("apple", 2),
@@ -89,9 +89,9 @@ fn kinds() -> Kinds {
         strings: vec![Some("a".into())],
         integers: vec![1000],
         positions: vec![BlockPos::ZERO],
-        directions: vec![Side::Up],
+        directions: vec![Direction::Up],
         scores: ('a'..='p').map(|key| (key.to_string(), 1)).collect(),
-        items_by_side: HashMap::from([(Side::North, "minecraft:stone".into())]),
+        items_by_side: HashMap::from([(Direction::North, "minecraft:stone".into())]),
         items: Items::with(3, &[stack("iron_ingot", 4), stack("gold_ingot", 4)]),
         tank,
         tanks: [Tank::new(1000), Tank::new(1000)],
@@ -174,7 +174,7 @@ const CHANGES: &[(&str, &str, Change)] = &[
     ("double assigned", "double_value", |k| k.double_value = 0.25),
     ("boolean assigned", "bool_value", |k| k.bool_value = true),
     ("String assigned", "text", |k| k.text = "changed".into()),
-    ("enum assigned", "facing", |k| k.facing = Side::South),
+    ("enum assigned", "facing", |k| k.facing = Direction::South),
     ("UUID assigned", "owner", |k| {
         k.owner = Uuid::from_u64_pair(3, 4)
     }),
@@ -213,19 +213,19 @@ const CHANGES: &[(&str, &str, Change)] = &[
         k.strings[0] = None
     }),
     ("List<Direction> element set", "directions", |k| {
-        k.directions[0] = Side::Down
+        k.directions[0] = Direction::Down
     }),
     (
         "Map<Direction, Item> value replaced",
         "items_by_side",
         |k| {
             k.items_by_side
-                .insert(Side::North, "minecraft:diamond".into());
+                .insert(Direction::North, "minecraft:diamond".into());
         },
     ),
     ("Map<Direction, Item> key added", "items_by_side", |k| {
         k.items_by_side
-            .insert(Side::South, "minecraft:apple".into());
+            .insert(Direction::South, "minecraft:apple".into());
     }),
     ("List<Integer> element set", "integers", |k| {
         k.integers[0] = 2000
@@ -312,7 +312,7 @@ const NO_CHANGES: &[(&str, Change)] = &[
         k.strings[0] = Some("a".into())
     }),
     ("List<Direction> element set to the same value", |k| {
-        k.directions[0] = Side::Up
+        k.directions[0] = Direction::Up
     }),
     ("container slot set to an equal stack", |k| {
         k.items.slots[0] = Some(stack("iron_ingot", 4))
@@ -567,10 +567,9 @@ fn a_broken_element_does_not_cost_the_other_fields() {
     );
 }
 
-/// The end of `nullElementsSurviveSavingAndTheFirstSync`. Java loses the element, and here the list is lost:
-/// a chest with one stack of a mod that is gone is empty, and saved so the next time.
+/// The end of `nullElementsSurviveSavingAndTheFirstSync`. A chest with one stack of a mod that is gone would
+/// otherwise be empty, and saved so the next time.
 #[test]
-#[ignore = "port differs: one element that does not load costs the whole list"]
 fn a_broken_element_does_not_cost_the_list() {
     let damaged = nullable(Nullable::default());
     damaged.load_managed_persistent_data(&broken_save());

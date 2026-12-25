@@ -116,13 +116,19 @@ impl Browser for UIElement {
     }
 }
 
-/// `ResourceGroup` — resources that share one tab. It is its id.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `ResourceGroup` — resources that share one tab. It is its id, and the first of that id says the title.
+#[derive(Clone, Debug, Eq)]
 pub struct ResourceGroup {
     /// `getId`.
     pub id: String,
     /// `getDisplayName`, a translation key.
     pub title: String,
+}
+
+impl PartialEq for ResourceGroup {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 /// A `Resource` with its `ResourceContainer`: a tab, and what is shown for it.
@@ -480,6 +486,16 @@ impl ResourceView {
             // There is more behind it.
             tab.style().set_overlay(icon("resize_bottom_right"));
             strip.add_child(&tab);
+            let id = group.id.clone();
+            tab.on(
+                EventKind::HoverTooltips,
+                method(&own, move |view: &Self, event| {
+                    // The pointer is still on the tab when its panel opens, and they would cover that.
+                    if view.open_group().as_ref() == Some(&id) {
+                        event.tooltips = Some(Vec::new());
+                    }
+                }),
+            );
             let id = group.id.clone();
             self.make_draggable(&own, &tab, format!("{GROUP}{id}"), move |view, _| {
                 view.kit.game.play_sound(UISound::button_click());

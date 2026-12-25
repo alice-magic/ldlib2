@@ -14,7 +14,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use glam::Vec2;
 use serde_json::{Value, from_value, json};
 use taffy::{AlignItems, FlexDirection, Position};
 
@@ -28,6 +27,7 @@ use crate::gui::ui::elements::color::ColorSelector;
 use crate::gui::ui::elements::dialog::Dialog;
 use crate::gui::ui::elements::inspector::bound;
 use crate::gui::ui::elements::scene::{Scene, SceneOptions};
+use crate::gui::ui::elements::selector::place_below;
 use crate::gui::ui::elements::skin::{self, texture as look};
 use crate::gui::ui::elements::stacks::{FluidSlot, ItemSlot, fluid_from_json};
 use crate::gui::ui::elements::text::{Text, TextElement};
@@ -62,9 +62,9 @@ fn swatch(kit: &Toolkit, inside: &UIElement) -> UIElement {
     swatch
 }
 
-/// `show`, `hide` and `onClick` — has `panel` open below `swatch` when that is clicked, and close when
-/// something else is.
-fn open_below(swatch: &UIElement, panel: UIElement) {
+/// `show`, `hide` and `onClick` — has `panel` open when `swatch` is clicked, below it or, `by_row`, below
+/// all of its row, and as wide as that is seen. It closes when something else is clicked.
+fn open_below(swatch: &UIElement, panel: UIElement, by_row: bool) {
     panel.add_class("panel_bg");
     let layout = panel.layout();
     layout.position_type(Position::Absolute).padding_all(4.0);
@@ -101,15 +101,10 @@ fn open_below(swatch: &UIElement, panel: UIElement) {
         let Some(ui) = swatch.ui() else {
             return;
         };
-        let root = ui.root();
-        let corner = swatch.position() + swatch.size() * Vec2::Y;
-        let corner = swatch
-            .local_to_world()
-            .transform_point3(corner.extend(0.0))
-            .truncate();
-        let at = root.to_local(corner) - root.position();
-        panel.layout().left(at.x).top(at.y).width(swatch.size().x);
-        if root.add_child(&panel) {
+        let is_row = |element: &UIElement| element.widget::<ConfiguratorRow>().is_some();
+        let row = swatch.ancestors().find(is_row).filter(|_| by_row);
+        place_below(row.as_ref().unwrap_or(&swatch), &panel);
+        if ui.root().add_child(&panel) {
             swatch.add_class(OPEN_CLASS);
             panel.focus();
         }
@@ -131,7 +126,7 @@ pub(super) fn color(kit: &Toolkit, now: &Value, edit: Edit) -> UIElement {
             edit(Value::from(*color));
         },
     );
-    open_below(&swatch, selector);
+    open_below(&swatch, selector, false);
     swatch
 }
 
@@ -209,7 +204,7 @@ pub(super) fn hdr_color(kit: &Toolkit, now: &Value, alpha: bool, edit: Edit) -> 
     let panel = kit.element(Plain);
     panel.add_child(&selector);
     panel.add_child(&intensity);
-    open_below(&swatch, panel);
+    open_below(&swatch, panel, true);
     swatch
 }
 

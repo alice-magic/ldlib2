@@ -233,7 +233,6 @@ fn what_reaches_into_view_from_a_row_that_is_not_is_seen() {
 /// `PaintsOutside` of that scene. In Java what is culled still has its `drawContents` called, for whoever
 /// overrides that may draw somewhere else, and [`Overrides::draws_outside_box`] is how one says so here.
 #[test]
-#[ignore = "port differs: an element that draws outside its box is not drawn while the box is out of view"]
 fn what_draws_outside_its_box_is_asked_wherever_that_is() {
     pass("ui_subtree_culling: paints outside", |t| {
         let scene = Escape::new(&t.stage);

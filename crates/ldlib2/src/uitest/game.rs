@@ -34,8 +34,10 @@ const CHARACTER: f32 = 6.0;
 const BOLD: f32 = 1.0;
 
 /// `PrivateClipboard`, a font and a language. A clone is the same game.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct HarnessGame {
+    /// `Window.getGuiScale`. A scenario has the one it is [run at](super::ScenarioOptions::gui_scale).
+    pub gui_scale: f32,
     /// What was copied last.
     pub clipboard: Rc<RefCell<String>>,
     /// Every sound that was played, the first of them first.
@@ -44,7 +46,22 @@ pub struct HarnessGame {
     pub language: Rc<RefCell<Rc<Localization>>>,
 }
 
+impl Default for HarnessGame {
+    fn default() -> Self {
+        Self {
+            gui_scale: 1.0,
+            clipboard: Rc::default(),
+            sounds: Rc::default(),
+            language: Rc::default(),
+        }
+    }
+}
+
 impl Game for HarnessGame {
+    fn gui_scale(&self) -> f32 {
+        self.gui_scale
+    }
+
     fn text_width(&self, text: &str, style: &TextStyle) -> f32 {
         let bold = if style.bold == Some(true) { BOLD } else { 0.0 };
         text.chars().count() as f32 * (CHARACTER + bold)

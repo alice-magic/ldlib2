@@ -267,7 +267,6 @@ fn a_list_follows_its_tree_and_keeps_what_is_selected() {
 /// `TreeList.textTemplate`, which the list of all other scenarios is made with: the text takes what room
 /// the arrow leaves. Without that the row is all there and says nothing.
 #[test]
-#[ignore = "port differs: a row of text in a <tree-list/> has no width, so nothing of it is seen"]
 fn a_row_of_text_takes_the_room_there_is() {
     pass("tree_list: text", |t| {
         let element = t.stage.elements.create("tree-list").unwrap();

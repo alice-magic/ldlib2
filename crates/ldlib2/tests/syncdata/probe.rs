@@ -157,18 +157,6 @@ pub fn maybe_packed_pos<S: 'static>(
     )
 }
 
-/// `Direction`, of which the one in `utils::data` can be neither saved nor sent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Down,
-    Up,
-    North,
-    South,
-    West,
-    East,
-}
-
 pub fn stack(id: &str, count: i32) -> ItemStack {
     ItemStack::of(format!("minecraft:{id}"), count)
 }

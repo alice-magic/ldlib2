@@ -174,15 +174,15 @@ impl TreeList<ValueNode> {
     pub fn of_values(kit: &Toolkit) -> Self {
         let tools = kit.clone();
         Self::new(kit, move |node: &ValueNode| match node.key() {
-            Value::String(key) => tools.text_row(key.as_str()),
-            key => tools.text_row(Text::literal(key.to_string())),
+            Value::String(key) => tools.tree_text_row(key.as_str()),
+            key => tools.tree_text_row(Text::literal(key.to_string())),
         })
     }
 }
 
 impl<N: ITreeNode + 'static> TreeList<N> {
     /// `new TreeList()` and `setNodeUISupplier`: `make_row` is what a node looks like, to the right of its
-    /// arrow. `iconTextTemplate` is [`Toolkit::icon_row`] and `textTemplate` is [`Toolkit::text_row`].
+    /// arrow. `iconTextTemplate` is [`Toolkit::icon_row`] and `textTemplate` is [`Toolkit::tree_text_row`].
     pub fn new(kit: &Toolkit, make_row: impl Fn(&N) -> UIElement + 'static) -> Self {
         Self {
             kit: kit.clone(),
@@ -834,6 +834,14 @@ const STYLE: &[StyleGroup] = &[(
 )];
 
 impl Toolkit {
+    /// `TreeList.textTemplate` for one node — a [`text_row`](Self::text_row) that takes the room beside the
+    /// arrow. By itself a line has no width, for it is only as wide as it is told to be.
+    pub fn tree_text_row(&self, text: impl Into<Text>) -> UIElement {
+        let row = self.text_row(text);
+        row.layout().flex(Some(1.0));
+        row
+    }
+
     /// `UIElementProvider.iconText` for one candidate, as `TreeList.iconTextTemplate` has it, and with no
     /// icon `optionalIconText` — a picture and a line that rolls while it is under the pointer.
     pub fn icon_row(&self, icon: Option<Texture>, text: impl Into<Text>) -> UIElement {

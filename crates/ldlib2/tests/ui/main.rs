@@ -42,10 +42,6 @@
 //!   `IMenuTest` and `IScreenTest` are how Java finds the others.
 //!
 //! The themes are resources, and only one of them is here: `dusk.lss`, as LDLib2 ships it.
-//!
-//! # Ignored tests
-//!
-//! Each asserts what the Java does where the port does something else, and says so in its reason.
 
 use glam::Mat4;
 use ldlib2::gui::ui::elements::Bindable;

@@ -103,6 +103,30 @@ fn words(value: &Value) -> String {
     text.unwrap_or_else(|| value.to_string())
 }
 
+/// `updateDialogPosition` of a `Selector` and an `HDRColorConfigurator` — puts `dialog`, which is in the root
+/// of the UI or about to be, below `own`, on the screen, and as wide as `own` is seen. What `own` is
+/// transformed by does not reach it there.
+pub(crate) fn place_below(own: &UIElement, dialog: &UIElement) {
+    let Some(ui) = own.ui() else {
+        return;
+    };
+    let root = ui.root();
+    let pose = own.local_to_world();
+    let corner = |across: f32| {
+        let at = own.position() + own.size() * Vec2::new(across, 1.0);
+        let seen = pose.transform_point3(at.extend(0.0)).truncate();
+        root.to_local(seen) - root.position()
+    };
+    let (left, right) = (corner(0.0), corner(1.0));
+    let screen = Vec2::new(ui.screen().width as f32, ui.screen().height as f32);
+    // Not `adapt_position_to_screen`, which would move it back from where this puts it every time.
+    let least = -root.position();
+    let at = left.min(least + screen - dialog.size()).max(least);
+    let layout = dialog.layout();
+    layout.left(at.x).top(at.y);
+    layout.width((right.x - left.x).min(screen.x).max(MIN_WIDTH));
+}
+
 impl Selector {
     /// `new Selector()`.
     pub fn new(kit: &Toolkit) -> Self {
@@ -410,24 +434,7 @@ impl Selector {
 
     /// `updateDialogPosition` — puts the list under it, and on the screen.
     fn place(&self, own: &UIElement) {
-        let Some(ui) = own.ui() else {
-            return;
-        };
-        let root = ui.root();
-        let pose = own.local_to_world();
-        let corner = |across: f32| {
-            let at = own.position() + own.size() * Vec2::new(across, 1.0);
-            let seen = pose.transform_point3(at.extend(0.0)).truncate();
-            root.to_local(seen) - root.position()
-        };
-        let (left, right) = (corner(0.0), corner(1.0));
-        let screen = Vec2::new(ui.screen().width as f32, ui.screen().height as f32);
-        // Not `adapt_position_to_screen`, which would move it back from where this puts it every time.
-        let least = -root.position();
-        let at = left.min(least + screen - self.dialog.size()).max(least);
-        let layout = self.dialog.layout();
-        layout.left(at.x).top(at.y);
-        layout.width((right.x - left.x).min(screen.x).max(MIN_WIDTH));
+        place_below(own, &self.dialog);
         self.anchor.set(own.position());
     }
 
