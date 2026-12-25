@@ -28,6 +28,17 @@
 //! by name, syncs by position, and streams only what is dirty in it.
 //!
 //! Java's `writeRaw` is not here. Whoever has the type to call it with has the field as well.
+//!
+//! # `_NULL_`
+//!
+//! NBT has no null, and Java writes that text for one. So it is read as a null in a save and in the first
+//! sync, which are the two that may have been NBT on the way: a save Java wrote, and the tag a chunk is sent
+//! with. A field that cannot be null stays as it is. The price is Java's as well: a text field somebody typed
+//! exactly that into is empty, or what it was, after a load.
+//!
+//! What is streamed never was NBT. Java has a bit there that says whether it is null, and here it is JSON's
+//! own, so in a stream that text is a text. The same goes for the values of a UI, which are only ever
+//! streamed: see [`gui::sync`](crate::gui::sync).
 
 use crate::syncdata::accessor::Accessor;
 use crate::syncdata::bitset::BitSet;
@@ -107,6 +118,11 @@ impl<T: Serialize + DeserializeOwned + 'static> FieldContent<T> {
         let old = RefCell::new(mark.obtain_mark(&var.get()));
         Self { var, mark, old }
     }
+
+    fn write(&self, payload: &Value) -> bool {
+        let read = decode(payload);
+        read.is_some_and(|(value, is_whole)| self.var.set(value) && is_whole)
+    }
 }
 
 impl<T: Serialize + DeserializeOwned + 'static> Content for FieldContent<T> {
@@ -126,9 +142,12 @@ impl<T: Serialize + DeserializeOwned + 'static> Content for FieldContent<T> {
 
     fn write_persisted(&self, payload: &Value) -> bool {
         let is_null = is_empty_or_string_null(payload);
-        let payload = if is_null { &Value::Null } else { payload };
-        let read = decode(payload);
-        read.is_some_and(|(value, is_whole)| self.var.set(value) && is_whole)
+        self.write(if is_null { &Value::Null } else { payload })
+    }
+
+    fn write_sync_from_stream(&self, reader: &mut Reader<'_>) -> bool {
+        let payload = reader.read_value();
+        !reader.has_failed() && self.write(&payload)
     }
 }
 
@@ -778,6 +797,33 @@ mod tests {
         }
         assert!(field.write_sync_from_stream(&mut Reader::new(writer.as_bytes())));
         assert_eq!(*cell.borrow(), Some(4));
+    }
+
+    #[test]
+    fn what_stands_for_a_null_in_a_save_is_a_text_in_a_stream() {
+        let marker = json!("_NULL_");
+        let streamed = |field: &Ref, value: &Value| {
+            let mut writer = Writer::new();
+            writer.write_value(value);
+            field.write_sync_from_stream(&mut Reader::new(writer.as_bytes()))
+        };
+        let (cell, maybe) = field(Some("a".to_owned()), BOTH);
+        assert!(streamed(&maybe, &marker));
+        assert_eq!(cell.borrow().as_deref(), Some("_NULL_"));
+        assert!(streamed(&maybe, &json!(null)));
+        assert_eq!(*cell.borrow(), None);
+        for write in [Ref::write_persisted, Ref::write_initial_sync] {
+            cell.replace(Some("a".to_owned()));
+            assert!(write(&maybe, &marker));
+            assert_eq!(*cell.borrow(), None);
+        }
+
+        // One that is never null has it as well, or keeps what it has.
+        let (cell, text) = field("a".to_owned(), BOTH);
+        assert!(!text.write_persisted(&marker));
+        assert_eq!(*cell.borrow(), "a");
+        assert!(streamed(&text, &marker));
+        assert_eq!(*cell.borrow(), "_NULL_");
     }
 
     #[test]
