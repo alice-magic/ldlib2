@@ -1,4 +1,7 @@
-/target
+# Build output at any depth: the workspace root AND every crate, because
+# `cargo horizon-mod build --wasm` writes its own tree under the mod crate.
+target/
+*.wasm
 # A second copy the Horizon tooling leaves inside the mod crate. The manifest's
 # path dependency points at the workspace-root `.horizon`, which IS tracked — a
 # bare clone has to build without fetching the SDK first.
