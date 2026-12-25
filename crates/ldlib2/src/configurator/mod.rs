@@ -2,9 +2,13 @@
 //!
 //! Java reflects over `@Configurable` and `@ConfigSetter` on a holder's fields, finds an
 //! `IConfiguratorAccessor` per type, and builds a tree of edit actions from it. Rust declares instead
-//! of reflecting: a [`FieldHolder`](crate::syncdata::FieldHolder) already knows every managed field
-//! and its type, so what is left of the configurator is the part Java could not get from the
-//! language — the edit actions, the history, and the per-type accessors.
+//! of reflecting, so what is left of the configurator is the part Java could not get from the
+//! language — the edit actions, the undo history, and the per-type accessors.
+//!
+//! One thing does not come for free. A [`FieldHolder`](crate::syncdata::FieldHolder) knows every
+//! managed field but erases its type, because [`DynManagedKey`](crate::syncdata::DynManagedKey) has
+//! to be object safe. So each editable field declares its own [`TypeDesc`] and annotations alongside
+//! the key, and [`parser`] walks those declarations rather than the holder.
 //!
 //! # Standing decisions this package follows
 //!
