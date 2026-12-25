@@ -120,10 +120,17 @@ impl Writer {
 }
 
 /// Reads what a [`Writer`] wrote.
+///
+/// A truncated or corrupt buffer reads as zeros and empties rather than panicking: this library does
+/// not throw, and a save file that ends early should cost the value, not the process.
 #[derive(Debug)]
 pub struct Reader<'a> {
     cursor: Cursor<&'a [u8]>,
 }
+
+/// The largest single length prefix honoured, so a corrupt varint costs an empty value instead of an
+/// allocation nobody can fill.
+const MAX_LEN: usize = 1 << 20;
 
 impl<'a> Reader<'a> {
     /// Wrap a byte slice.
@@ -144,6 +151,11 @@ impl<'a> Reader<'a> {
             Ok(()) => b[0],
             Err(_) => NULL,
         }
+    }
+
+    /// A length prefix, clamped to what is actually left in the buffer.
+    fn read_len(&mut self) -> usize {
+        (self.read_var_int() as usize).min(self.remaining()).min(MAX_LEN)
     }
 
     /// `readBoolean`.
@@ -168,7 +180,7 @@ impl<'a> Reader<'a> {
 
     /// `readUtf`.
     pub fn read_str(&mut self) -> String {
-        let len = self.read_var_int() as usize;
+        let len = self.read_len();
         let mut buf = vec![0u8; len];
         let _ = self.cursor.read_exact(&mut buf);
         String::from_utf8(buf).unwrap_or_default()
@@ -176,7 +188,7 @@ impl<'a> Reader<'a> {
 
     /// `readByteArray`.
     pub fn read_bytes(&mut self) -> Vec<u8> {
-        let len = self.read_var_int() as usize;
+        let len = self.read_len();
         let mut buf = vec![0u8; len];
         let _ = self.cursor.read_exact(&mut buf);
         buf
@@ -204,11 +216,11 @@ impl<'a> Reader<'a> {
             }
             STRING => Value::String(self.read_str()),
             ARRAY => {
-                let len = self.read_var_int() as usize;
+                let len = self.read_len();
                 Value::Array((0..len).map(|_| self.read_value()).collect())
             }
             OBJECT => {
-                let len = self.read_var_int() as usize;
+                let len = self.read_len();
                 let mut map = Map::with_capacity(len);
                 for _ in 0..len {
                     let key = self.read_str();
@@ -298,5 +310,31 @@ mod tests {
         w.write_str("abcd");
         let r = Reader::new(w.as_bytes());
         assert_eq!(r.remaining(), 5);
+    }
+
+    #[test]
+    fn a_truncated_buffer_reads_as_empties_not_panic() {
+        // A length prefix far past the end of the buffer, which is what a corrupt varint looks like.
+        let mut w = Writer::new();
+        w.write_var_int(u64::from(u32::MAX));
+        let bytes = w.as_bytes();
+        let mut r = Reader::new(bytes);
+        assert!(r.read_bytes().is_empty());
+
+        let mut w = Writer::new();
+        w.write_var_int(u64::from(u32::MAX));
+        let mut r = Reader::new(w.as_bytes());
+        assert_eq!(r.read_str(), "");
+
+        // A length that fits reads all of it.
+        let mut w = Writer::new();
+        w.write_bytes(&[9, 8, 7]);
+        let mut r = Reader::new(w.as_bytes());
+        assert_eq!(r.read_bytes(), vec![9, 8, 7]);
+
+        // A prefix asking for more than is left returns what is there, not zeros.
+        let mut r = Reader::new(&[7, 1, 2]);
+        assert_eq!(r.read_bytes(), vec![1, 2]);
+        assert_eq!(r.remaining(), 0);
     }
 }
