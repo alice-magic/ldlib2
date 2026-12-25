@@ -16,6 +16,7 @@
 //!   caller supplies the world. [`data`] and [`ray`] are the ones that feel this most.
 
 pub mod animation;
+pub mod assets;
 pub mod codecs;
 pub mod color;
 pub mod consumer;
@@ -24,6 +25,7 @@ pub mod files;
 pub mod history;
 pub mod identity;
 pub mod number;
+pub mod persisted_parser;
 pub mod ray;
 pub mod rng;
 pub mod scope;
@@ -32,6 +34,8 @@ pub mod shape;
 pub mod tag;
 pub mod text;
 pub mod types;
+pub mod virtual_level;
+pub mod xml;
 
 pub use color::ColorUtils;
 pub use number::Number;
