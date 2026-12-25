@@ -38,6 +38,7 @@
 //! | [`variable`] | `variable/` and `group/`, since a group holds nothing but variables and groups |
 //! | [`widget`] | `wiget/` |
 //! | [`graph`] | `graph/` |
+//! | [`gui`] | not of `model/`: the canvas the graph is edited on |
 //!
 //! Each is the unit its parts change together in. `GraphModel` is one type over several files, one
 //! for each thing it does: hold, define, edit, wire, save, paste and configure.
@@ -61,6 +62,7 @@
 pub mod definition;
 pub mod element;
 pub mod graph;
+pub mod gui;
 pub mod node;
 pub mod port;
 pub mod types;
