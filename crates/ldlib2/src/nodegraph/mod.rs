@@ -39,6 +39,7 @@
 //! | [`widget`] | `wiget/` |
 //! | [`graph`] | `graph/` |
 //! | [`gui`] | not of `model/`: the canvas the graph is edited on |
+//! | [`editor`] | not of `model/` either: the files graphs are in, and an editor for those |
 //!
 //! Each is the unit its parts change together in. `GraphModel` is one type over several files, one
 //! for each thing it does: hold, define, edit, wire, save, paste and configure.
@@ -61,6 +62,7 @@
 //!   seeded generator would hand two graphs the same uids.
 
 pub mod definition;
+pub mod editor;
 pub mod element;
 pub mod graph;
 pub mod gui;

@@ -26,13 +26,10 @@
 //!
 //! # What was dropped
 //!
-//! - `subgraphRegistryListenerReceivesBroadcast` — that whoever registers with `SubgraphRegistry` is told
-//!   when a graph is saved, and is not told any more once it unregistered. There is no such registry here.
-//!   It would catch an editor that keeps showing the old ports of a graph another one saved, and one that
-//!   was closed and still listens.
 //! - `resolverSaveDefaultIsNoOp` — that `IGraphReferenceResolver.save` does nothing unless it is
 //!   overridden. The resolver is a function that loads, and has no other half. It would catch a read-only
-//!   editor that throws when it should not save.
+//!   editor that throws when it should not save, and that is asked of the editor where it is: a graph is saved
+//!   through a [`GraphOrigin`](ldlib2::nodegraph::editor::GraphOrigin), which has no default for it.
 //! - `portMissingAccessorWarnsOnce`, and the half of `typeHandleResolveFallsBackToClassForName` that is
 //!   about `Class.forName`. There is no accessor to miss and no class to look up. The first would catch a
 //!   save that logs a line for each node, the second a mod that is loaded in another order and loses its

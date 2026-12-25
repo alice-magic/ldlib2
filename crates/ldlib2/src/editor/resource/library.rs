@@ -427,6 +427,20 @@ impl ResourceLibrary {
         OpenResource(entry)
     }
 
+    /// [`Self::open`], for whoever has nothing but a path, such as that of a subgraph in a graph. It is found
+    /// where [`Self::get`] finds it. `None` when that is nowhere.
+    pub fn open_path(&self, path: &ResourcePath) -> Option<OpenResource> {
+        self.get(path)?;
+        let provider = self.known().find(|provider| provider.has(path));
+        let provider = provider.or_else(|| {
+            let file = self.loose_file(path)?;
+            let own = Provider::folder(&self.kind, &self.files, file.parent()?);
+            self.know(&own);
+            own.has(path).then_some(own)
+        })?;
+        Some(self.open(&provider, path))
+    }
+
     /// `onResourceMoved` — tells whatever is open that it is somewhere else in its provider now.
     pub(super) fn moved(&self, from: &ResourcePath, to: &ResourcePath) {
         for entry in self.opened.borrow().iter().filter_map(Weak::upgrade) {

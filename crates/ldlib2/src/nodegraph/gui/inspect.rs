@@ -185,7 +185,7 @@ pub(super) fn name_of(graph: &GraphModel, uid: Uuid) -> Option<String> {
 }
 
 /// `getElementColor`, and whether the user chose it.
-fn color_of(graph: &GraphModel, uid: Uuid) -> Option<(i32, bool)> {
+pub(in crate::nodegraph) fn color_of(graph: &GraphModel, uid: Uuid) -> Option<(i32, bool)> {
     match graph.element(uid)? {
         ElementRef::Node(node) => {
             let color = node.settings.color;

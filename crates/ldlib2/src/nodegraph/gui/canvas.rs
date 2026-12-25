@@ -364,6 +364,14 @@ impl GraphView {
         result
     }
 
+    /// `loadGraph`, for a graph that is another now: somebody has read it again. What was done before cannot be
+    /// taken back, and what is looked at stays.
+    pub fn reset(&mut self, graph: &GraphModel) {
+        self.cancel();
+        self.history = History::new(graph);
+        self.after_loading(graph, true);
+    }
+
     /// `historyStack` — for the names of its steps, and whether the graph is saved.
     pub fn history(&self) -> &History {
         &self.history
@@ -1281,7 +1289,9 @@ impl GraphView {
         if is_own || !self.viewport.area.contains(at) || !kind.is_none_or(takes) {
             return Err(CommandError::Refused);
         }
-        let file = path.rsplit(['/', '\\', ':']).next().unwrap_or(path);
+        // The path of a resource is in parentheses.
+        let inside = path.strip_suffix(')').unwrap_or(path);
+        let file = inside.rsplit(['/', '\\', ':']).next().unwrap_or(inside);
         let name = file.split('.').next().unwrap_or(file);
         let node = NewNode {
             source: NodeSource::ImportedSubgraph(path.into(), name.into()),

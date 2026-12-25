@@ -1,34 +1,31 @@
 //! `test.TestEditor`, `test.TestProject` and `ContextMenus` — an editor that a scenario works in.
 //!
 //! Java's `TestEditor` is an `Editor` with one view more. What it is given here is what the crate leaves to
-//! whoever has a game: the asset browser is told which editor it is in, and the kinds of resources of a
-//! project get their tabs. In Java the first is a parameter and the second a loop in `loadProject`.
+//! whoever has a game: an asset browser that is told which editor it is in, by way of an [`EditorResources`], and
+//! the kinds of resources of a project. In Java the first is a parameter and the second a loop in `loadProject`.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use ldlib2::configurator::core::{Configurator, EditAction};
 use ldlib2::editor::browser::{AssetBrowser, AssetItem};
 use ldlib2::editor::project::{Project, ProjectType};
-use ldlib2::editor::resource::{
-    Editing, Grid, OpenResource, ResourceHost, ResourceKind, ResourceLibrary, ResourcePanel,
-    Resources,
-};
+use ldlib2::editor::resource::{Editing, Grid, ResourceKind, ResourceLibrary, Resources};
 use ldlib2::editor::ui::dock::{CENTER, Place};
 use ldlib2::editor::ui::history_view::HistoryView;
-use ldlib2::editor::ui::resource_view::{ResourceTab, ResourceView};
+use ldlib2::editor::ui::resource_host::EditorResources;
+use ldlib2::editor::ui::resource_view::ResourceView;
 use ldlib2::editor::ui::shell::{Editor, EditorOptions, ProjectEvent};
 use ldlib2::editor::ui::store::EditorStore;
 use ldlib2::editor::ui::{View, ViewId};
 use ldlib2::gui::ui::elements::Toolkit;
 use ldlib2::gui::ui::elements::code::Language;
-use ldlib2::gui::ui::elements::inspector::Inspector;
 use ldlib2::gui::ui::elements::menu::Menu;
+use ldlib2::gui::ui::elements::text::Text;
 use ldlib2::gui::ui::elements::text_area::TextArea;
 use ldlib2::gui::ui::style::values::{Length, Texture};
 use ldlib2::gui::ui::util::{ITreeNode, MenuKey};
-use ldlib2::gui::ui::widget::{UI, UIElement, WeakUIElement, Widget};
+use ldlib2::gui::ui::widget::{Plain, UI, UIElement, Widget};
 use ldlib2::uitest::{Failure, RunConfig, Scenario, TestContext, run};
 use ldlib2::utils::assets::AssetFiles;
 use ldlib2::utils::data::CompoundTag;
@@ -122,58 +119,6 @@ pub fn test_resources(kit: &Toolkit, files: &Rc<AssetFiles>) -> Resources {
 
 // ---- the editor ----
 
-/// What its editor does for the resources.
-struct Host {
-    kit: Toolkit,
-    editor: RefCell<WeakUIElement>,
-    /// `OPENED_VIEWS`.
-    views: RefCell<Vec<(OpenResource, ViewId)>>,
-}
-
-impl Host {
-    fn with<R: Default>(&self, run: impl FnOnce(&Editor) -> R) -> R {
-        let editor = self.editor.borrow().upgrade();
-        editor.map(|own| run(of(&own))).unwrap_or_default()
-    }
-}
-
-impl ResourceHost for Host {
-    fn push_history(&self, name: &str, action: EditAction) {
-        self.with(|editor| of::<HistoryView>(&editor.history).push(name, action, None, true));
-    }
-
-    fn inspect(&self, row: Configurator) {
-        let object = move |father: &mut ldlib2::configurator::core::ConfiguratorGroup| {
-            father.add(row.clone());
-        };
-        self.with(|editor| {
-            of::<Inspector>(&editor.inspector).inspect(Rc::new(object));
-        });
-    }
-
-    fn open_view(&self, kind: &Rc<ResourceKind>, resource: OpenResource) {
-        self.with(|editor| {
-            let mut views = self.views.borrow_mut();
-            let known = views.iter().find(|(own, _)| own.path() == resource.path());
-            if let Some((_, view)) = known {
-                editor.edit_dock(|dock| dock.select(*view));
-                return;
-            }
-            let own = resource.clone();
-            let title = move || ldlib2::gui::ui::elements::text::Text::literal(resource.title());
-            let element = self.kit.element(ldlib2::gui::ui::widget::Plain);
-            let view = View {
-                title: Some(Rc::new(title)),
-                can_close: true,
-                ..View::new(&kind.name, kind.icon.clone(), &element)
-            };
-            let view = editor.add_view(view, Place::new(CENTER));
-            editor.edit_dock(|dock| dock.select(view));
-            views.push((own, view));
-        });
-    }
-}
-
 /// An editor over some files, and what it is made of.
 pub struct Desk {
     pub files: Rc<AssetFiles>,
@@ -185,7 +130,7 @@ pub struct Desk {
     /// The kinds of a project, once there is one.
     pub resources: Rc<RefCell<Resources>>,
     /// What its resources are told the editor is.
-    pub host: Rc<dyn ResourceHost>,
+    pub host: Rc<EditorResources>,
     // Dropped last, for everything above may still look at it.
     pub folders: Rc<Folders>,
 }
@@ -213,12 +158,8 @@ impl Desk {
         root: &str,
         options: EditorOptions,
     ) -> Self {
-        let host = Rc::new(Host {
-            kit: kit.clone(),
-            editor: RefCell::default(),
-            views: RefCell::default(),
-        });
-        let told: Rc<dyn ResourceHost> = Rc::clone(&host) as _;
+        let host = EditorResources::new(kit);
+        let told = host.as_host();
         let browser = AssetBrowser::new(kit, &told, &files, Resources::default(), Path::new(root));
         let browser = kit.element(browser);
         let options = EditorOptions {
@@ -226,7 +167,18 @@ impl Desk {
             ..options
         };
         let element = kit.element(Editor::new(kit, options.clone()));
-        host.editor.replace(element.downgrade());
+        host.attach(&element);
+        // A view on a graph, as far as the panels and the browser care.
+        let own = kit.clone();
+        host.on_open("test_graph", move |resource| {
+            let named = resource.clone();
+            let title = move || Text::literal(named.title());
+            Some(View {
+                title: Some(Rc::new(title)),
+                can_close: true,
+                ..View::new("test_graph", Texture::default(), &own.element(Plain))
+            })
+        });
 
         let editor = of::<Editor>(&element);
         let code = kit.element(TextArea::code_editor(kit));
@@ -235,20 +187,16 @@ impl Desk {
         editor.add_view(view, Place::new(CENTER));
 
         let resources: Rc<RefCell<Resources>> = Rc::default();
-        let (kit, own, shown) = (kit.clone(), Rc::clone(&files), browser.clone());
-        let host = Rc::clone(&told);
-        let known = Rc::clone(&resources);
-        editor.on_project(move |editor, _, event| {
-            let strip = of::<ResourceView>(&editor.resources);
+        let (kit, own) = (kit.clone(), Rc::clone(&files));
+        let (loading, known) = (Rc::clone(&host), Rc::clone(&resources));
+        editor.on_project(move |_, _, event| {
+            // The editor takes them away by itself.
+            known.take();
             if event == ProjectEvent::Opened {
                 let resources = test_resources(&kit, &own);
-                strip.load(tabs(&kit, &told, &resources));
+                loading.load(&resources);
                 known.replace(resources);
-            } else {
-                known.take();
-                strip.clear();
             }
-            of::<AssetBrowser>(&shown).set_resources(known.borrow().clone());
         });
         Self {
             files,
@@ -322,25 +270,6 @@ impl Desk {
             .filter_map(|file| Some(grid.item(file)?.name))
             .collect()
     }
-}
-
-/// A tab for each kind, with the group it is in.
-pub fn tabs(kit: &Toolkit, host: &Rc<dyn ResourceHost>, resources: &Resources) -> Vec<ResourceTab> {
-    let tab = |library: &Rc<ResourceLibrary>| {
-        let kind = &library.kind;
-        let group = resources.group_of(&kind.name);
-        ResourceTab {
-            name: kind.name.clone(),
-            icon: kind.icon.clone(),
-            title: kind.name.clone(),
-            group: group.map(|group| ldlib2::editor::ui::resource_view::ResourceGroup {
-                id: group.id.clone(),
-                title: group.name.clone(),
-            }),
-            content: kit.element(ResourcePanel::new(kit, host, library)),
-        }
-    };
-    resources.iter().map(tab).collect()
 }
 
 // ---- menus ----

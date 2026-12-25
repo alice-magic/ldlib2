@@ -334,6 +334,22 @@ impl Editor {
         self.floating_window(view).is_some()
     }
 
+    /// `bringToFront` — has its tab in front of the others, in the editor or in the window it floats in, which
+    /// comes to the front as well. False when it is gone.
+    pub fn bring_to_front(&self, view: ViewId) -> bool {
+        let Some(element) = self.floating_window(view) else {
+            return self.edit_dock(|dock| dock.select(view));
+        };
+        let Some(window) = element.widget::<FloatingWindow>() else {
+            return false;
+        };
+        if let Some(os) = window.os_window() {
+            os.focus();
+        }
+        let area = window.dock_area();
+        area.is_some_and(|area| area.edit(|dock| dock.select(view)))
+    }
+
     /// `floatView` — tears a view off into a window of its own: where that was the last time, or else over
     /// the pane it is in. False, with nothing moved, when it must not float, is not docked, or there is
     /// nowhere to put it.

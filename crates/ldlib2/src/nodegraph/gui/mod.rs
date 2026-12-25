@@ -82,7 +82,7 @@ pub mod debugger;
 pub mod draw;
 pub mod element;
 #[cfg(test)]
-mod fixture;
+pub(super) mod fixture;
 pub mod history;
 pub mod inline;
 pub mod inspect;

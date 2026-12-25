@@ -11,7 +11,7 @@ use ldlib2::gui::ui::elements::scroll::ScrollerView;
 use ldlib2::gui::ui::widget::UIElement;
 use ldlib2::uitest::{InputEvent, TestContext};
 
-use crate::desk::{Desk, Done, check_names, leaves, of, scenario, tabs};
+use crate::desk::{Desk, Done, check_names, leaves, of, scenario};
 use crate::folders::Folders;
 
 pub const SIDES: [StripSide; 4] = StripSide::ALL;
@@ -316,7 +316,7 @@ fn resource_view_tab_strip() {
         let names = view.names();
         view.clear();
         t.check("they are gone", view.names().is_empty());
-        view.load(tabs(&t.stage.tools, &desk.host, &desk.resources.borrow()));
+        desk.host.load(&desk.resources.borrow());
         t.frames(3)?;
         t.check_equals("they come back in their order", names, view.names());
         t.check_equals("and one is still hidden", 4, shown(view).len());

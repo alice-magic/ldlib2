@@ -78,8 +78,8 @@ pub trait ResourceHost {
         false
     }
 
-    /// `Util.getPlatform().openFile`, for a file. A folder is
-    /// [`Game::open_folder`](crate::gui::ui::elements::Game::open_folder).
+    /// `Util.getPlatform().openFile`, for a file. In an editor it is
+    /// [`Game::open_folder`](crate::gui::ui::elements::Game::open_folder), as for a folder.
     fn open_file(&self, _file: &Path) {}
 }
 

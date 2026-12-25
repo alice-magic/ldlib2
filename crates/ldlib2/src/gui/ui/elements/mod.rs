@@ -182,7 +182,8 @@ pub trait Game {
         None
     }
 
-    /// `Util.getPlatform().openFile` — shows a folder in the system's own window.
+    /// `Util.getPlatform().openFile` — shows a folder in the system's own window, and opens a file with whatever
+    /// the system has for it.
     fn open_folder(&self, _folder: &Path) {}
 
     /// `TinyFileDialogs.tinyfd_selectFolderDialog` — has the user pick a folder in the system's own

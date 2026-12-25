@@ -37,12 +37,14 @@
 //! | [`menu`] | `menu/` |
 //! | [`history_view`] | `HistoryView` |
 //! | [`resource_view`] | `ResourceView`, `ResourceTabLayout` |
+//! | [`resource_host`] | what `Editor` is to the resources, and `OPENED_VIEWS` |
 //! | [`scene`] | `sceneeditor/` |
 //!
 //! `editor.ui.browser` and `editor.ui.resource` are [`editor::browser`](crate::editor::browser) and
 //! [`editor::resource`](crate::editor::resource). The shell knows the first as a
 //! [`Browser`](resource_view::Browser) and the second as the element in a
-//! [`ResourceTab`](resource_view::ResourceTab).
+//! [`ResourceTab`](resource_view::ResourceTab), and both know the shell as a
+//! [`ResourceHost`](crate::editor::resource::ResourceHost). [`resource_host`] is where the two meet.
 //!
 //! # Without a window
 //!
@@ -65,6 +67,7 @@ pub mod dock;
 pub mod floating;
 pub mod history_view;
 pub mod menu;
+pub mod resource_host;
 pub mod resource_view;
 pub mod scene;
 pub mod shell;
@@ -81,6 +84,16 @@ use crate::gui::ui::widget::UIElement;
 /// Which [`View`] of an editor it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(u64);
+
+/// `onClose`, of a view that keeps to itself what is done in it until it is saved. It is asked when the view is
+/// closed, and as in Java not when the editor around it is.
+#[derive(Clone)]
+pub struct Unsaved {
+    /// Whether closing it would lose something.
+    pub is_dirty: Rc<dyn Fn() -> bool>,
+    /// Saves it. False when it could not be, and then the view stays. That it could not is its own to say.
+    pub save: Rc<dyn Fn() -> bool>,
+}
 
 /// `View` — something with a tab. In Java it is an element to be extended. Here it has one.
 #[derive(Clone)]
@@ -99,6 +112,9 @@ pub struct View {
     pub can_float: bool,
     /// `onRemove` — called when the user closes it.
     pub on_close: Option<Rc<dyn Fn()>>,
+    /// Asks whether to save it before it is closed, and closes it without a question when there is nothing to
+    /// save.
+    pub unsaved: Option<Unsaved>,
 }
 
 impl View {
@@ -114,7 +130,13 @@ impl View {
             can_close: false,
             can_float: true,
             on_close: None,
+            unsaved: None,
         }
+    }
+
+    /// Whether closing it would lose something.
+    pub fn is_dirty(&self) -> bool {
+        self.unsaved.as_ref().is_some_and(|own| (own.is_dirty)())
     }
 
     /// `getViewName`.

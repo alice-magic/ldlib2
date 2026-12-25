@@ -5,14 +5,13 @@
 //! these tests are really about: every one that edits an inner graph looks at the outer node right after,
 //! and none defines it by hand.
 //!
-//! `externalSaveBroadcastReDefinesPorts` goes through `SubgraphRegistry`, which tells every open graph that
-//! a file was saved. There is none here. What it calls on each of them is
-//! [`GraphModel::redefine_subgraph_nodes_at`], and that is what is tested.
+//! `SubgraphRegistry` is a value, so each test has one and nothing is left in it for the next.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use glam::Vec2;
+use ldlib2::nodegraph::editor::SubgraphRegistry;
 use ldlib2::nodegraph::*;
 use ldlib2::syncdata::PersistedSerializable;
 use serde_json::{Value, json};
@@ -225,10 +224,28 @@ mod ports {
         let node = node.unwrap();
         assert_eq!(sides(&graph, node), (1, 0));
 
+        let graph = Rc::new(RefCell::new(graph));
+        let registry = SubgraphRegistry::default();
+        let _open = registry.register(&graph);
         file.replace(Rc::new(after));
-        assert_eq!(sides(&graph, node), (1, 0), "nobody said so yet");
-        graph.redefine_subgraph_nodes_at(PATH);
-        assert_eq!(sides(&graph, node), (0, 1));
+        assert_eq!(sides(&graph.borrow(), node), (1, 0), "nobody said so yet");
+        registry.notify_saved(PATH);
+        assert_eq!(sides(&graph.borrow(), node), (0, 1));
+    }
+
+    /// `subgraphRegistryListenerReceivesBroadcast`.
+    #[test]
+    fn whoever_listens_is_told_which_graph_was_saved_until_they_do_not() {
+        const PATH: &str = "test/registry_listener.tag";
+        let registry = SubgraphRegistry::default();
+        let received: Rc<RefCell<Vec<String>>> = Rc::default();
+        let told = Rc::clone(&received);
+        let mut listening = registry.on_saved(move |path| told.borrow_mut().push(path.to_owned()));
+        registry.notify_saved(PATH);
+        assert_eq!(received.take(), [PATH]);
+        listening.unsubscribe();
+        registry.notify_saved(PATH);
+        assert!(received.take().is_empty());
     }
 
     fn with_kinds(kinds: &[VariableKind]) -> GraphModel {

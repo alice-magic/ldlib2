@@ -564,7 +564,8 @@ impl DockArea {
 
     // ---- closing ----
 
-    /// `onClose` and `closeBatch` — asks once, and then closes those of them that can be.
+    /// `onClose` and `closeBatch` — asks once, and then closes those of them that can be. When something in
+    /// them is not saved the question is whether to do that first, and one that cannot be saved stays.
     pub fn ask_to_close(&self, views: Vec<ViewId>) {
         let can_close = |id: &ViewId| self.views.get(*id).is_some_and(|view| view.can_close);
         let views: Vec<_> = views.into_iter().filter(can_close).collect();
@@ -575,24 +576,43 @@ impl DockArea {
         else {
             return;
         };
-        if views.is_empty() {
+        let seen: Vec<_> = views.iter().filter_map(|id| self.views.get(*id)).collect();
+        let is_dirty = seen.iter().any(View::is_dirty);
+        if !is_dirty && seen.iter().all(|view| view.unsaved.is_some()) {
+            for view in views {
+                self.close(view);
+            }
             return;
         }
         let own = own.downgrade();
-        let result = move |is_sure| {
+        let result = move |is_yes: bool| {
             let own = own.upgrade();
             let area = own.as_ref().and_then(UIElement::widget::<Self>);
-            if let Some(area) = area.filter(|_| is_sure) {
+            if let Some(area) = area.filter(|_| is_yes || is_dirty) {
                 for view in &views {
-                    area.close(*view);
+                    if !is_dirty || !is_yes || area.save(*view) {
+                        area.close(*view);
+                    }
                 }
             }
         };
-        let dialog = Dialog::check(&self.kit, "Dialog.notify", "view.close.info", result);
+        let info = if is_dirty {
+            "view.save_before_close.info"
+        } else {
+            "view.close.info"
+        };
+        let dialog = Dialog::check(&self.kit, "Dialog.notify", info, result);
         if let Some(dialog) = dialog.widget::<Dialog>() {
             dialog.add_cancel();
             dialog.show(ui.root());
         }
+    }
+
+    /// Saves what is not saved in a view. False when that fails.
+    fn save(&self, view: ViewId) -> bool {
+        let unsaved = self.views.get(view).filter(View::is_dirty);
+        let unsaved = unsaved.and_then(|view| view.unsaved);
+        unsaved.is_none_or(|own| (own.save)())
     }
 
     /// `closeImmediately`. False when it cannot be closed, or is not here.

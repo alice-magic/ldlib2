@@ -20,6 +20,7 @@
 //! | [`ui_editor`] | `UIEditorHistoryScenario`, `UIEditorHudScenario` |
 //! | [`gizmo`] | `GizmoRotateScenario`, `GizmoScaleScenario`, `GizmoTranslateScenario`, `SceneCompileCancelScenario` |
 //! | [`inspector`] | `DisabledPanelEditsScenario` |
+//! | [`graphs`] | `TestGraphToolkit`: graphs among the resources, which Java only opens |
 //!
 //! # How a scenario is written here
 //!
@@ -54,6 +55,7 @@ mod folders;
 mod browser;
 mod files;
 mod gizmo;
+mod graphs;
 mod groups;
 mod inspector;
 mod panel;

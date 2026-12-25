@@ -44,6 +44,7 @@ use taffy::{AlignItems, FlexDirection, FlexWrap, Position};
 use super::area::on_press;
 use super::store::or_default;
 use crate::editor::browser::AssetBrowser;
+use crate::editor::resource::Resources;
 use crate::gui::ui::elements::container::{Tab, TabView};
 use crate::gui::ui::elements::keywords::{Horizontal, ScrollDisplay, ScrollerMode};
 use crate::gui::ui::elements::menu::Menu;
@@ -86,6 +87,9 @@ pub trait Browser {
     /// `openDirectory`.
     fn open_folder(&self, _folder: &Path) {}
 
+    /// Which kinds of resources there are now, those of the project that was opened.
+    fn set_resources(&self, _resources: &Resources) {}
+
     /// `reset` — the project was closed.
     fn reset(&self) {}
 
@@ -113,6 +117,16 @@ impl Browser for UIElement {
         if let Some(browser) = self.widget::<AssetBrowser>() {
             browser.open(folder);
         }
+    }
+
+    fn set_resources(&self, resources: &Resources) {
+        if let Some(browser) = self.widget::<AssetBrowser>() {
+            browser.set_resources(resources.clone());
+        }
+    }
+
+    fn reset(&self) {
+        self.set_resources(&Resources::default());
     }
 }
 

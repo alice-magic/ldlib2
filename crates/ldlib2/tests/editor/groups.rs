@@ -11,7 +11,7 @@ use ldlib2::gui::ui::elements::container::Tab;
 use ldlib2::gui::ui::widget::UIElement;
 use ldlib2::uitest::TestContext;
 
-use crate::desk::{Desk, check_names, of, scenario, tabs};
+use crate::desk::{Desk, check_names, of, scenario};
 use crate::strip::{SIDES, drag_onto, middle, open, parts, shown, strip, tab};
 
 const FLYOUT: &str = ".__resource-view_group-flyout__";
@@ -62,10 +62,9 @@ fn grouped(desk: &Desk) -> Resources {
     grouped_as(desk, "Alpha")
 }
 
-fn load(t: &TestContext, desk: &Desk, resources: &Resources) {
+fn load(desk: &Desk, resources: &Resources) {
     desk.strip().clear();
-    desk.strip()
-        .load(tabs(&t.stage.tools, &desk.host, resources));
+    desk.host.load(resources);
 }
 
 /// The rows of the panel that is open, that can be seen.
@@ -93,7 +92,7 @@ fn is_marked(tab: &UIElement) -> bool {
 fn a_group_is_its_id() {
     scenario("resource_view_group_id", |t| {
         let desk = open(t)?;
-        load(t, &desk, &grouped_as(&desk, "ignored"));
+        load(&desk, &grouped_as(&desk, "ignored"));
         t.frames(3)?;
         check_names(
             t,
@@ -111,7 +110,7 @@ fn a_group_is_its_id() {
 fn an_open_group_says_nothing_over_its_panel() {
     scenario("resource_view_group_tooltip", |t| {
         let desk = open(t)?;
-        load(t, &desk, &grouped(&desk));
+        load(&desk, &grouped(&desk));
         t.frames(3)?;
         let own = tab(desk.strip(), "Alpha");
         t.hover(&own)?;
@@ -134,7 +133,7 @@ fn resource_view_groups() {
     scenario("resource_view_groups", |t| {
         let desk = open(t)?;
         let view = desk.strip();
-        load(t, &desk, &grouped(&desk));
+        load(&desk, &grouped(&desk));
         t.frames(5)?;
         check_names(
             t,
@@ -311,7 +310,7 @@ fn resource_view_groups_are_ordered() {
         let desk = open(t)?;
         let view = desk.strip();
         let store = &desk.options.store;
-        load(t, &desk, &grouped(&desk));
+        load(&desk, &grouped(&desk));
         t.frames(5)?;
         let below = Vec2::new(0.0, 4.0);
         drag_onto(t, &tab(view, "Beta"), &tab(view, "color"), below)?;
@@ -332,7 +331,7 @@ fn resource_view_groups_are_ordered() {
         let order = store.tab_layout("test").unwrap().order;
         // Those of the project before keep their place, behind.
         check_names(t, "each group and what is in it", &saved, &order[..9]);
-        load(t, &desk, &grouped(&desk));
+        load(&desk, &grouped(&desk));
         t.frames(3)?;
         check_names(t, "the next time as well", &after, &strip(view));
 
@@ -355,7 +354,7 @@ fn resource_view_groups_are_ordered() {
         let order = store.tab_layout("test").unwrap().order;
         let at = order.iter().position(|name| name == "group:alpha").unwrap();
         check_names(t, "and saved", &turned, &order[at + 1..at + 4]);
-        load(t, &desk, &grouped(&desk));
+        load(&desk, &grouped(&desk));
         t.frames(3)?;
         t.click(&tab(view, "Alpha"))?;
         check_names(t, "the next time as well", &turned, &row_names(t));
@@ -400,7 +399,7 @@ fn resource_view_groups_are_ordered() {
             desk.options.clone(),
         );
         again.open(t)?;
-        load(t, &again, &grouped(&again));
+        load(&again, &grouped(&again));
         t.frames(3)?;
         let view = again.strip();
         check_names(
@@ -424,7 +423,7 @@ fn resource_view_groups_anywhere() {
     scenario("resource_view_groups_anywhere", |t| {
         let desk = open(t)?;
         let view = desk.strip();
-        load(t, &desk, &grouped(&desk));
+        load(&desk, &grouped(&desk));
         for side in SIDES {
             view.set_side(side);
             t.frames(5)?;
@@ -465,7 +464,7 @@ fn resource_view_groups_anywhere() {
         for name in ["alpha_two", "alpha_three"] {
             other.add_to(alpha, of_name(name));
         }
-        load(t, &desk, &other);
+        load(&desk, &other);
         t.frames(3)?;
         check_names(
             t,
@@ -473,7 +472,7 @@ fn resource_view_groups_anywhere() {
             &["Beta", "alpha_one", "Alpha"],
             &strip(view),
         );
-        load(t, &desk, &known);
+        load(&desk, &known);
         t.frames(3)?;
         check_names(
             t,
@@ -495,7 +494,7 @@ fn resource_view_groups_anywhere() {
         t.frames(2)?;
         check_names(t, "it is gone", &["color", "Beta", "texture"], &strip(view));
         view.clear();
-        view.load(tabs(&t.stage.tools, &desk.host, &desk.resources.borrow()));
+        desk.host.load(&desk.resources.borrow());
         t.frames(3)?;
         t.check_count(".__resource-view_group-tab__", 0);
         t.check_equals("five tabs of their own", 5, shown(view).len());
