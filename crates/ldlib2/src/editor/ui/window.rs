@@ -13,10 +13,24 @@
 //! |---|---|
 //! | [`EditorHost::open_window`] | opening a window with a surface, and running a [`ModularUI`](crate::gui::ui::widget::ModularUI) whose root is [`WindowRequest::root`], with the stylesheets of the one the editor is in. Both windows are drawn, ticked and given their input by the host |
 //! | [`OsWindow`] | the window: its place in pixels of the desktop, its GUI scale, closing it |
-//! | [`EditorHost::show_screen`], [`EditorHost::close_screen`] | the screen in the game's own window, or its menu for the recipe viewers. The GUI scale the player had is put back when it closes |
+//! | [`EditorHost::show_screen`], [`EditorHost::close_screen`] | the screen in the game's own window, or its menu for the recipe viewers. It notes the GUI scale there is before the first, and puts that back when the screen goes, however it goes |
 //! | [`AppearanceHost`] | themes, fonts and the scale of the game's window. Its two methods about windows are not asked, for the answer is [`EditorWindow::os_window`] |
 //!
 //! `()` has none of it. Then there is only the UI the editor was put in, and nothing here fails.
+//!
+//! # Whose scale it is
+//!
+//! The scale of the game's window is the player's. An editor may have one of its own, and it is a tenant with
+//! that: it has it in a window of its own always, and in the game's only while it is on the screen there. So the
+//! shell applies it after it was [shown](EditorHost::show_screen) and never before, the host notes the player's
+//! when it shows a screen and gives it back when that goes, and neither has to know of the other. In Java the
+//! window does both, and notes the player's when it is made: what they pick while an editor is minimized is lost
+//! when that closes.
+//!
+//! Of several editors in a window it is the scale of the one in front. One without its own leaves the game's as the
+//! one before it had it, for only the host knows the player's.
+//!
+//! An editor in no UI applies none, see [`apply_scale`](crate::editor::settings::pages::AppearanceSettings::apply_scale).
 //!
 //! # Minimized
 //!
@@ -127,10 +141,11 @@ pub trait EditorHost: AppearanceHost {
         false
     }
 
-    /// `hostAsScreen` and `gameWindowReopener` — shows an editor window in the game's own.
+    /// `hostAsScreen` and `gameWindowReopener` — shows an editor window in the game's own. The GUI scale there
+    /// is now is the player's, and the editor may set another as soon as this returns.
     fn show_screen(&self, _root: &UIElement) {}
 
-    /// `Screen.onClose` — takes that away again.
+    /// `Screen.onClose` — takes that away again, and gives the player their GUI scale back.
     fn close_screen(&self) {}
 }
 
@@ -498,6 +513,7 @@ impl EditorWindow {
             }
         }
         self.refresh();
+        self.apply_scale();
         true
     }
 
@@ -609,6 +625,16 @@ impl EditorWindow {
             && let Some(own) = self.own.get()
         {
             self.host.show_screen(&own);
+            self.apply_scale();
+        }
+    }
+
+    /// `backInGameWindow` — what it is in now is at the scale of its editor.
+    fn apply_scale(&self) {
+        let current = self.current();
+        let editor = current.as_ref().and_then(UIElement::widget::<Editor>);
+        if let Some(page) = editor.and_then(Editor::appearance) {
+            page.apply_scale();
         }
     }
 
@@ -664,6 +690,7 @@ impl EditorWindow {
         if is_open {
             self.was_restored.set(was_restored);
             self.remember(Some(editor), true, None);
+            self.apply_scale();
         } else if was_restored {
             self.restore();
         }
@@ -683,12 +710,14 @@ impl EditorWindow {
         self.host.show_screen(&own);
         self.leave_os_window(current.widget(), false);
         self.is_moving.set(false);
+        self.apply_scale();
         self.restore_if_it_was();
         self.refresh();
         true
     }
 
-    /// `backInGameWindow` — makes it the box again that it was before it had a window of its own.
+    /// The other half of `backInGameWindow` — makes it the box again that it was before it had a window of its
+    /// own.
     fn restore_if_it_was(&self) {
         if self.was_restored.replace(false) {
             self.restore();

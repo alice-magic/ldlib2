@@ -7,6 +7,10 @@
 //! What a page changes about the window is [`AppearanceHost`]'s to do. The stylesheets are changed here:
 //! they are the UI's, and the page has the element the editor is.
 //!
+//! The theme, the font and the scale go where the editor goes. An editor that is in no UI has no scale
+//! anywhere, so applying the page then, as an editor that is being made does, leaves the game's alone. See
+//! [`window`](crate::editor::ui::window) for whose it is.
+//!
 //! # Deviations
 //!
 //! - The scale is applied with the rest. In Java picking one applies it at once, and calling it off
@@ -54,7 +58,12 @@ pub(crate) fn whole<T: Serialize + DeserializeOwned + 'static>(data: &Rc<RefCell
 }
 
 /// The row of one field of it.
-pub(crate) fn field(whole: &Binding, key: &'static str, name: &str, editor: Editor) -> Configurator {
+pub(crate) fn field(
+    whole: &Binding,
+    key: &'static str,
+    name: &str,
+    editor: Editor,
+) -> Configurator {
     let binding = whole.focus(
         CompoundTag::new(),
         move |all: &CompoundTag| all.get(key).cloned().unwrap_or_default(),
@@ -268,7 +277,8 @@ pub trait AppearanceHost {
         0
     }
 
-    /// `setGuiScale` — of the window the editor is in. [`FOLLOW_GAME`] only for one of its own.
+    /// `setGuiScale` — of the window the editor is in. [`FOLLOW_GAME`] only for one of its own. Never called
+    /// for an editor that is not shown.
     fn set_scale(&self, _scale: i32) {}
 }
 
@@ -290,6 +300,8 @@ pub struct AppearanceSettings {
     applied: RefCell<Applied>,
     /// The editor may go from one UI to another before it was first applied.
     is_applied: Cell<bool>,
+    /// It is in another UI than the one it last had its scale in.
+    is_moved: Cell<bool>,
 }
 
 impl AppearanceSettings {
@@ -304,11 +316,21 @@ impl AppearanceSettings {
             data: Rc::default(),
             applied: RefCell::default(),
             is_applied: Cell::new(false),
+            is_moved: Cell::new(false),
         });
         let own = Rc::downgrade(&page);
-        editor.on(EventKind::UiChanged, move |_| {
+        editor.on(EventKind::UiChanged, move |event| {
             if let Some(page) = own.upgrade().filter(|page| page.is_applied.get()) {
                 page.apply_stylesheets();
+                // Of several editors in a window, only the one in front has a say.
+                page.is_moved.set(event.current.is_displayed());
+            }
+        });
+        // Whoever shows it is in the middle of that when the UI changes, and has yet to say what in.
+        let own = Rc::downgrade(&page);
+        editor.on(EventKind::Tick, move |_| {
+            if let Some(page) = own.upgrade().filter(|page| page.is_moved.get()) {
+                page.apply_scale();
             }
         });
         page
@@ -354,8 +376,17 @@ impl AppearanceSettings {
         });
     }
 
-    /// `applyScreenScale`. Without a scale of its own the game's window stays as the player has it.
-    fn apply_scale(&self) {
+    /// `applyScreenScale` and `backInGameWindow` — has what the editor is shown in at its scale. Nothing
+    /// happens while it is not shown, and without a scale of its own the game's window stays as the player
+    /// has it.
+    ///
+    /// It does so by itself in the first tick somewhere else. Who shows it can have it earlier.
+    pub fn apply_scale(&self) {
+        let editor = self.editor.upgrade();
+        if editor.is_none_or(|editor| editor.ui().is_none()) {
+            return;
+        }
+        self.is_moved.set(false);
         let scale = self.data.borrow().screen_scale;
         if self.host.is_in_own_window() {
             self.host.set_scale(scale);
@@ -730,7 +761,12 @@ mod tests {
             page.apply();
             (window.scale.get(), window.is_own.get())
         };
-        assert_eq!(set(9, true), (Some(4), false), "it is not shown yet");
+        assert_eq!(set(9, true), (None, false), "it is not shown yet");
+        assert_eq!(page.get().screen_scale, 9, "nobody knows what fits");
+        assert_eq!(set(9, false), (None, false));
+        let _ui = bench.show(&editor);
+        page.apply();
+        assert_eq!(window.scale.get(), Some(4));
         assert_eq!(page.get().screen_scale, 4);
         let settings = EditorSettings::new("");
         settings.register(Rc::clone(&page) as _);
@@ -741,13 +777,22 @@ mod tests {
         settings.apply();
         assert!(!settings.is_dirty(), "it is as large as it gets");
         assert!(!page.scales().candidates.contains(&json!(FOLLOW_GAME)));
-        let _ui = bench.show(&editor);
         assert_eq!(set(FOLLOW_GAME, true), (Some(FOLLOW_GAME), true));
         let scales = page.scales();
         assert_eq!(scales.candidates, [-1, 0, 1, 2, 3, 4].map(Value::from));
         assert_eq!((scales.name)(&json!(3)), "3");
         assert_eq!((scales.name)(&json!(-1)), "editor.window.scale.follow_game");
         assert_eq!(set(2, false), (Some(2), false));
+
+        // In another UI it has it again, in the first tick there.
+        window.scale.take();
+        editor.remove_self();
+        let other = bench.show(&editor);
+        assert_eq!(window.scale.get(), None);
+        other.tick();
+        assert_eq!(window.scale.take(), Some(2));
+        other.tick();
+        assert_eq!(window.scale.get(), None, "once");
     }
 
     #[test]

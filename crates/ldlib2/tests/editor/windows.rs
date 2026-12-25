@@ -208,6 +208,136 @@ fn a_scale_of_its_own_goes_with_its_window() {
     assert_eq!(desktop.scale.get(), GAME_SCALE);
 }
 
+/// Sets the scale of an editor and saves it, the way its settings do.
+fn save_scale(window: &UIElement, screen_scale: i32) {
+    let element = editor_of(window);
+    let editor = of::<Editor>(&element);
+    change(&editor.appearance().unwrap(), |own| {
+        own.screen_scale = screen_scale;
+    });
+    editor.save_settings();
+}
+
+fn scale_of(window: &UIElement) -> i32 {
+    let page = of::<Editor>(&editor_of(window)).appearance().unwrap();
+    page.get().screen_scale
+}
+
+/// `EditorWindow.initialScreenScale` — an editor that has a scale from the last time takes it once it is on the
+/// screen, and the player gets theirs back. In Java the window looks what that is before it makes an editor.
+#[test]
+fn a_saved_scale_is_the_games_only_while_the_editor_is_shown() {
+    let test = Fixture::new();
+    let desktop = &test.desktop;
+    let first = test.show();
+    assert_eq!(
+        (scale_of(&first), desktop.scale.get()),
+        (FOLLOW_GAME, GAME_SCALE),
+        "without one of its own it leaves the game's alone"
+    );
+    save_scale(&first, 1);
+    of::<EditorWindow>(&first).close_window();
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+
+    // Another editor, that reads it.
+    let window = test.show();
+    assert!(window != first && scale_of(&window) == 1);
+    assert_eq!(desktop.scale.get(), 1);
+    of::<EditorWindow>(&window).close_window();
+    assert_eq!(desktop.scale.get(), GAME_SCALE, "it was the player's");
+
+    // One that is made and never shown is nobody's business.
+    let hidden = EditorWindow::new(&test.kit, &test.host, test.make());
+    let hidden = test.kit.element(hidden);
+    assert_eq!((scale_of(&hidden), desktop.scale.get()), (1, GAME_SCALE));
+}
+
+/// The same for one that opens in a window of its own, which is as large as it was there, though the game's has no
+/// room for that.
+#[test]
+fn a_saved_scale_never_touches_the_game_from_a_window_of_its_own() {
+    let test = Fixture::new();
+    let desktop = &test.desktop;
+    let window = test.show();
+    assert!(of::<EditorWindow>(&window).pop_out());
+    save_scale(&window, 4);
+    of::<EditorWindow>(&window).close_window();
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+
+    let window = test.show();
+    let own = of::<EditorWindow>(&window);
+    assert!(own.os_window().is_some(), "where it was last");
+    assert_eq!(
+        (desktop.window().place.get().scale, scale_of(&window)),
+        (4, 4)
+    );
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+    // In the game's it is as large as it gets there, and no longer once it is out again.
+    assert!(own.dock_into_game());
+    assert_eq!(desktop.scale.get(), 3);
+    assert!(own.pop_out());
+    assert_eq!(
+        (desktop.window().place.get().scale, desktop.scale.get()),
+        (3, GAME_SCALE)
+    );
+    own.close_window();
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+}
+
+/// `backInGameWindow` — an editor that was put away has its scale again when it is back, and what the player has
+/// is what they had when it came, and not when it was made.
+#[test]
+fn a_minimized_editor_has_its_scale_when_it_is_back() {
+    let test = Fixture::new();
+    let desktop = &test.desktop;
+    let window = test.show();
+    let own = of::<EditorWindow>(&window);
+    save_scale(&window, 1);
+    assert!(own.minimize());
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+    // The player picks another one meanwhile.
+    desktop.scale.set(3);
+    assert_eq!(test.show(), window);
+    assert_eq!(desktop.scale.get(), 1);
+    assert!(own.minimize());
+    assert_eq!(desktop.scale.get(), 3);
+
+    // And when somebody else shows it, as a menu that is opened from the server does.
+    let again = test
+        .windows
+        .open(&test.kit, &test.host, "test:editor", test.make());
+    test.host.show_screen(&again);
+    desktop.frames(1);
+    assert!(again == window && desktop.scale.get() == 1);
+    own.close_window();
+    assert_eq!(desktop.scale.get(), 3);
+}
+
+/// Of two editors in a window it is the one in front whose scale it is.
+#[test]
+fn the_scale_is_that_of_the_editor_in_front() {
+    let test = Fixture::new();
+    let desktop = &test.desktop;
+    let window = test.show();
+    let own = of::<EditorWindow>(&window);
+    save_scale(&window, 1);
+    let first = editor_of(&window);
+    assert!(own.create_editor().is_some());
+    desktop.frames(2);
+    assert_eq!(desktop.scale.get(), 1);
+    save_scale(&window, 3);
+    assert!(editor_of(&window) != first && own.minimize());
+    assert_eq!(test.show(), window);
+    assert_eq!(desktop.scale.get(), 3);
+    desktop.frames(4);
+    assert_eq!(desktop.scale.get(), 3, "the other is not asked");
+    // Until it is in front.
+    assert!(own.show_editor(&first) && desktop.scale.get() == 1);
+    assert!(own.remove_editor(&first) && desktop.scale.get() == 3);
+    own.close_window();
+    assert_eq!(desktop.scale.get(), GAME_SCALE);
+}
+
 /// `EditorDockMenuHostScenario`, without the recipe viewers it is about: the same editor goes out into a window
 /// and back, is restored as it was, and is torn down when it is closed and never on the way.
 #[test]
