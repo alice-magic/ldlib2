@@ -41,7 +41,7 @@ use crate::utils::data::CompoundTag;
 use crate::utils::search::ResultSink;
 
 /// All of a struct, as one value. One that does not fit is not written.
-fn whole<T: Serialize + DeserializeOwned + 'static>(data: &Rc<RefCell<T>>) -> Binding {
+pub(crate) fn whole<T: Serialize + DeserializeOwned + 'static>(data: &Rc<RefCell<T>>) -> Binding {
     let (read, write) = (Rc::clone(data), Rc::clone(data));
     Binding::new(
         move || to_value(&*read.borrow()).unwrap_or_default(),
@@ -54,7 +54,7 @@ fn whole<T: Serialize + DeserializeOwned + 'static>(data: &Rc<RefCell<T>>) -> Bi
 }
 
 /// The row of one field of it.
-fn field(whole: &Binding, key: &'static str, name: &str, editor: Editor) -> Configurator {
+pub(crate) fn field(whole: &Binding, key: &'static str, name: &str, editor: Editor) -> Configurator {
     let binding = whole.focus(
         CompoundTag::new(),
         move |all: &CompoundTag| all.get(key).cloned().unwrap_or_default(),

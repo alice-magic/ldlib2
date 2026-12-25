@@ -3020,7 +3020,7 @@ fn command_of(key_code: i32, modifiers: Modifiers) -> Option<&'static str> {
 
 /// Elements to try things on, for the tests of this package.
 #[cfg(test)]
-pub(super) mod fixture {
+pub(crate) mod fixture {
     use super::*;
 
     pub struct Kit {

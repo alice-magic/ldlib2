@@ -22,6 +22,13 @@ pub enum SceneItem {
         /// From the corner of a block to where it is.
         at: Mat4,
     },
+    /// A model file of the game's: what a [`Renderer`](crate::client::renderer::Renderer) puts there.
+    Model {
+        /// `modelLocation` — `minecraft:block/furnace`.
+        location: String,
+        /// From the corner of a block to where it is.
+        at: Mat4,
+    },
     /// Triangles, of three points each. Seen from both sides.
     Faces {
         /// Where.
@@ -46,7 +53,7 @@ impl SceneItem {
     /// The same, somewhere else: `poseStack.mulPose`.
     pub fn moved(mut self, by: Mat4) -> Self {
         match &mut self {
-            Self::Block { at, .. } => *at = by * *at,
+            Self::Block { at, .. } | Self::Model { at, .. } => *at = by * *at,
             Self::Faces { points, .. } | Self::Lines { points, .. } => {
                 for point in points {
                     *point = by.transform_point3(*point);

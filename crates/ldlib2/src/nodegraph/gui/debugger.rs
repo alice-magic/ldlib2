@@ -726,13 +726,6 @@ pub struct Overlay {
 
 impl Overlay {
     fn new(ui: &ModularUI, element: &UIElement, has_cross: bool) -> Self {
-        let layout = element.computed_layout();
-        let own = Area::new(element.position(), element.size());
-        let grown = |area: Area, by: taffy::Rect<f32>, sign: f32| Area {
-            min: area.min - Vec2::new(by.left, by.top) * sign,
-            max: area.max + Vec2::new(by.right, by.bottom) * sign,
-        };
-        let padding = grown(own, layout.border, -1.0);
         let fill = |area, color| DrawItem::Fill { area, color };
         let mut marks = Vec::new();
         if has_cross {
@@ -768,13 +761,35 @@ impl Overlay {
         );
         Self {
             pose: element.local_to_world(),
-            boxes: [
-                fill(grown(own, layout.margin, 1.0), MARGIN_COLOR),
-                fill(own, BORDER_COLOR),
-                fill(padding, PADDING_COLOR),
-                fill(grown(padding, layout.padding, -1.0), CONTENT_COLOR),
-            ],
+            boxes: Self::boxes_of(element),
             marks,
+        }
+    }
+
+    /// Margin, border, padding and content.
+    fn boxes_of(element: &UIElement) -> [DrawItem; 4] {
+        let layout = element.computed_layout();
+        let own = Area::new(element.position(), element.size());
+        let grown = |area: Area, by: taffy::Rect<f32>, sign: f32| Area {
+            min: area.min - Vec2::new(by.left, by.top) * sign,
+            max: area.max + Vec2::new(by.right, by.bottom) * sign,
+        };
+        let padding = grown(own, layout.border, -1.0);
+        let fill = |area, color| DrawItem::Fill { area, color };
+        [
+            fill(grown(own, layout.margin, 1.0), MARGIN_COLOR),
+            fill(own, BORDER_COLOR),
+            fill(padding, PADDING_COLOR),
+            fill(grown(padding, layout.padding, -1.0), CONTENT_COLOR),
+        ]
+    }
+
+    /// `renderUISpacing` — only the boxes of an element.
+    pub fn spacing(element: &UIElement) -> Self {
+        Self {
+            pose: element.local_to_world(),
+            boxes: Self::boxes_of(element),
+            marks: Vec::new(),
         }
     }
 

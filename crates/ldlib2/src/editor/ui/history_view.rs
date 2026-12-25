@@ -361,7 +361,7 @@ impl Widget for HistoryView {
 
 /// `recordSerializableObject` — what a history hears from an
 /// [`Inspector`](crate::gui::ui::elements::inspector::Inspector).
-pub(super) fn record_into(history: &UIElement) -> impl Fn(&str, RecordAction) + 'static {
+pub(crate) fn record_into(history: &UIElement) -> impl Fn(&str, RecordAction) + 'static {
     let history = history.downgrade();
     move |name, record| {
         let history = history.upgrade();

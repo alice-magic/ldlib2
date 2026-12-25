@@ -71,6 +71,7 @@ use super::widget::{DrawFrame, DrawPhase, ModularUI, UIElement, outward, project
 use crate::gui::texture::{AtlasSprite, GuiTexture, Nesting};
 use crate::math::{Position, Rect, Size};
 use crate::utils::ColorUtils;
+use crate::utils::xml::TextStyle;
 
 /// White, which as a tint changes nothing.
 const NO_TINT: i32 = -1;
@@ -186,8 +187,45 @@ pub trait GuiHost {
     /// `Font.width`.
     fn text_width(&self, text: &str) -> f32;
 
+    /// The same for a text that is bold, or in another font. At first the game's bold, which makes every
+    /// character a unit wider.
+    fn styled_width(&self, text: &str, style: &TextStyle) -> f32 {
+        let bold = if style.bold == Some(true) {
+            text.chars().count() as f32
+        } else {
+            0.0
+        };
+        self.text_width(text) + bold
+    }
+
     /// `Font.getSplitter().splitLines` — the lines of a text no wider than `width`.
     fn split_lines(&self, text: &str, width: f32) -> Vec<String>;
+
+    /// `LDLibFonts.drawText` — a line of text as triangles, where its position has it. `None` leaves it to the
+    /// game, as [`HostContent::Text`]. [`Client`](crate::client::Client) answers this with its
+    /// [`Fonts`](crate::client::font::Fonts).
+    fn glyphs(&self, _line: &TextDraw<'_>) -> Option<Vec<(Material, Mesh)>> {
+        None
+    }
+}
+
+/// The arguments of `LDLibFonts.drawText`.
+#[derive(Clone, Copy, Debug)]
+pub struct TextDraw<'t> {
+    /// The line.
+    pub text: &'t str,
+    /// How it is written, but for the colour.
+    pub style: &'t TextStyle,
+    /// Its corner up left.
+    pub position: Vec2,
+    /// ARGB, without the tint.
+    pub color: i32,
+    /// Whether it has a shadow.
+    pub has_shadow: bool,
+    /// Where its position is.
+    pub pose: Mat4,
+    /// How many pixels a unit of the surface is.
+    pub gui_scale: f32,
 }
 
 /// What a frame is drawn with, besides the UI.
@@ -427,13 +465,44 @@ impl<'a> GuiContext<'a> {
 
     /// `GuiGraphics.drawString` — one line, in `color` as ARGB.
     pub fn draw_text(&mut self, text: &str, position: Vec2, color: i32, shadow: bool) {
+        self.draw_styled(text, &TextStyle::default(), position, color, shadow);
+    }
+
+    /// The same for a text that is bold, or in another font. The colour of the style is not looked at.
+    pub fn draw_styled(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        position: Vec2,
+        color: i32,
+        shadow: bool,
+    ) {
         if text.is_empty() {
             return;
         }
-        let size = Vec2::new(self.host.text_width(text), self.host.line_height());
+        let glyphs = self.host.glyphs(&TextDraw {
+            text,
+            style,
+            position,
+            color,
+            has_shadow: shadow,
+            pose: self.pose(),
+            gui_scale: self.surface().gui_scale,
+        });
+        if let Some(glyphs) = glyphs {
+            for (material, mesh) in glyphs {
+                self.draw_mesh(material, mesh);
+            }
+            return;
+        }
+        let size = Vec2::new(
+            self.host.styled_width(text, style),
+            self.host.line_height(),
+        );
         let margin = Vec2::splat(TEXT_MARGIN);
         let content = HostContent::Text {
             text: text.to_owned(),
+            style: style.clone(),
             position,
             shadow,
         };

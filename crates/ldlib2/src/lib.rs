@@ -8,10 +8,12 @@
 //! Every module names the Java class it reproduces, and the deviations are written down where they
 //! happen rather than hidden.
 
+pub mod client;
 pub mod configurator;
 pub mod editor;
 pub mod gui;
 pub mod math;
+pub mod networking;
 pub mod nodegraph;
 pub mod syncdata;
 pub mod uitest;

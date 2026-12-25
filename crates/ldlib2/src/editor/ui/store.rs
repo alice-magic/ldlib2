@@ -352,7 +352,7 @@ impl EditorStore {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use serde_json::json;
     use uuid::Uuid;
 

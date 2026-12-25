@@ -52,6 +52,7 @@ use serde_json::Value;
 
 use crate::math::{Rect, Size};
 use crate::utils::data::ItemStack;
+use crate::utils::xml::TextStyle;
 
 /// The most vertices one draw call can have: what a 16-bit index can name.
 pub const MAX_BATCH_VERTICES: usize = 1 << 16;
@@ -295,6 +296,16 @@ pub enum Material {
     Tiled(String),
     /// `sdf_rect_batched`: a rounded box with a border, smooth at its edges.
     Sdf,
+    /// `ldlib_sdf_text` and `ldlib_raster_text`: letters, from a page of
+    /// [`client::font`](crate::client::font). The red of the image is how opaque the vertices' colour is, or
+    /// how far it is to the outline.
+    Glyphs {
+        /// The image, by [`PageId::name`](crate::client::font::atlas::PageId::name).
+        page: String,
+        /// Whether it is a field. That is sampled smoothly, and its shader takes `Sharpness` and `Weight`
+        /// from the [`FontConfig`](crate::client::config::FontConfig).
+        is_field: bool,
+    },
     /// The custom shader `ShaderTexture` names, with the two uniforms it is given.
     Shader {
         /// Which one.
@@ -318,9 +329,11 @@ impl Material {
     /// `RenderType.format`.
     pub fn format(&self) -> VertexFormat {
         match self {
-            Self::Fill | Self::Image(_) | Self::Shader { .. } | Self::Layer { .. } => {
-                VertexFormat::Plain
-            }
+            Self::Fill
+            | Self::Image(_)
+            | Self::Glyphs { .. }
+            | Self::Shader { .. }
+            | Self::Layer { .. } => VertexFormat::Plain,
             Self::Tiled(_) => VertexFormat::Tiled,
             Self::Sdf => VertexFormat::Sdf,
         }
@@ -332,9 +345,11 @@ impl Material {
     /// whatever was drawn before them. In a layer the first cuts holes. Both are translucent here.
     pub fn blend(&self) -> Blend {
         match self {
-            Self::Fill | Self::Image(_) | Self::Tiled(_) | Self::Shader { .. } => {
-                Blend::Translucent
-            }
+            Self::Fill
+            | Self::Image(_)
+            | Self::Tiled(_)
+            | Self::Glyphs { .. }
+            | Self::Shader { .. } => Blend::Translucent,
             Self::Sdf | Self::Layer { .. } => Blend::Premultiplied,
         }
     }
@@ -346,6 +361,7 @@ impl Material {
             Self::Image(_) => "image",
             Self::Tiled(_) => "tiled",
             Self::Sdf => "sdf",
+            Self::Glyphs { .. } => "glyphs",
             Self::Shader { .. } => "shader",
             Self::Layer { .. } => "layer",
         }
@@ -372,6 +388,8 @@ pub enum HostContent {
     Text {
         /// The line.
         text: String,
+        /// How it is written. Its colour is in [`HostDraw::color`].
+        style: TextStyle,
         /// Where.
         position: Vec2,
         /// Whether it has a shadow.
@@ -1140,6 +1158,7 @@ mod tests {
     fn lines_of_text_gather_and_items_stay_where_they_are() {
         let text = |text: &str| HostContent::Text {
             text: text.to_owned(),
+            style: TextStyle::default(),
             position: Vec2::ZERO,
             shadow: false,
         };
