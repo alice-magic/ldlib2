@@ -84,6 +84,8 @@ pub struct TestContext {
     pub(super) take: Option<Take>,
     pub(super) record_fps: Option<NonZeroU32>,
     pub(super) frame_rate: u32,
+    /// The rate the clock goes at, how many frames it has done so, and when it began.
+    pace: (u32, u64, Duration),
     pub(super) rng: Rng,
     sides: Vec<Side>,
     start: Instant,
@@ -131,6 +133,7 @@ impl TestContext {
             take: None,
             record_fps: config.record_fps,
             frame_rate: FRAME_RATE,
+            pace: (FRAME_RATE, 0, Duration::ZERO),
             rng: Rng::from_seed(seed),
             sides: vec![Side::default()],
             start: Instant::now(),
@@ -297,7 +300,14 @@ impl TestContext {
                 self.options.scenario_timeout_ms
             )));
         }
-        self.elapsed += Duration::from_secs(1) / self.frame_rate;
+        // Counted from where the rate changed, as `VideoClock` does. A sixtieth of a second is no whole number
+        // of nanoseconds, and three of them added up are less than a tick.
+        if self.pace.0 != self.frame_rate {
+            self.pace = (self.frame_rate, 0, self.elapsed);
+        }
+        self.pace.1 += 1;
+        let (rate, frames, since) = self.pace;
+        self.elapsed = since + Duration::from_nanos(frames * 1_000_000_000 / u64::from(rate));
         while TICK * self.ticks_as_u32() + TICK <= self.elapsed {
             self.ticks.set(self.ticks.get() + 1);
             for ui in self.sides.iter().filter_map(|side| side.ui.as_ref()) {

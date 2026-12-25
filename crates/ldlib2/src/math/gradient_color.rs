@@ -27,7 +27,7 @@ impl Default for GradientColor {
     fn default() -> Self {
         Self {
             alpha_keys: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0)],
-            rgb_keys: vec![Vec4::splat(1.0), Vec4::splat(1.0)],
+            rgb_keys: vec![Vec4::new(0.0, 1.0, 1.0, 1.0), Vec4::splat(1.0)],
         }
     }
 }
@@ -47,7 +47,7 @@ impl GradientColor {
                 ColorUtils::blue(colors[0]),
             ));
         } else {
-            let span = (colors.len() - 1) as f32;
+            let span = colors.len().saturating_sub(1) as f32;
             for (i, &color) in colors.iter().enumerate() {
                 let t = i as f32 / span;
                 alpha_keys.push(Vec2::new(t, ColorUtils::alpha(color)));

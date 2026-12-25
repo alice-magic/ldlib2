@@ -169,8 +169,9 @@ impl ExplicitCubicBezierCurve2 {
         if dx <= 0.0 {
             return self.p1.y;
         }
-        let left = ((self.c0.x - self.p0.x) / dx).clamp(0.0, 1.0) as f64;
-        let right = ((self.c1.x - self.p0.x) / dx).clamp(0.0, 1.0) as f64;
+        // Divided as `f64`, as in the Java: the last digits of a handle are seen in the height.
+        let along = |x: f32| (f64::from(x - self.p0.x) / f64::from(dx)).clamp(0.0, 1.0);
+        let (left, right) = (along(self.c0.x), along(self.c1.x));
         // Handles at exactly a third and two thirds make the Bezier's own x *is* the parameter, so
         // the solve is skipped rather than approximated.
         let u = if (left - 1.0 / 3.0).abs() <= 1e-6 && (right - 2.0 / 3.0).abs() <= 1e-6 {

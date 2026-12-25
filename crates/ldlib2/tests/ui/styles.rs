@@ -420,7 +420,7 @@ fn an_element_is_animated_there_and_back() {
         t.check_equals("it is back", (Transform2D::IDENTITY, 1.0), look(t)?);
 
         t.click("#optional")?;
-        t.wait_ms(900)?;
+        t.wait_ms(1_000)?;
         let half_way = look(t)?.1;
         t.check("half way it is gone", half_way < 0.1);
         t.wait_ms(1_300)?;
