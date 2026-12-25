@@ -65,7 +65,7 @@ impl Huds {
 }
 
 /// `validModularUI` and `render` — a UI on all of the surface.
-pub(super) fn show(context: &mut GuiContext<'_>, painter: &Painter, ui: &ModularUI, now: Instant) {
+pub(crate) fn show(context: &mut GuiContext<'_>, painter: &Painter, ui: &ModularUI, now: Instant) {
     let size = context.surface().gui_size();
     if ui.screen() != size {
         ui.init(size);

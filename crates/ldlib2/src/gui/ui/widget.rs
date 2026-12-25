@@ -58,9 +58,9 @@
 //!
 //! # What was dropped
 //!
-//! - The menu, with `Player` and `AbstractContainerMenu`, which is `gui.holder` and not ported. What a UI
-//!   says to the one on the other side is in [`gui::sync`](crate::gui::sync), with the methods an element
-//!   has for it. Here is only where that is kept, and when it is told.
+//! - The menu, with `Player` and `AbstractContainerMenu`. A [menu](crate::gui::holder) has a UI, and the UI
+//!   does not know. What it says to the one on the other side is in [`gui::sync`](crate::gui::sync), with
+//!   the methods an element has for it. Here is only where that is kept, and when it is told.
 //! - `UIDebugger` and `embedIn`, which only the debugger asks about. A host that embeds a UI draws it
 //!   with a pose and feeds it positions in its own space, so there is no `getLastDrawPose` either.
 //! - `ModularUI.active()`, a global for code without an element at hand. [`UIElement::ui`] is for code
@@ -2281,6 +2281,7 @@ struct UiState {
 impl Drop for UiState {
     /// Lets the elements go that something else still holds, so that they can enter another UI.
     fn drop(&mut self) {
+        self.sync.forget_slots();
         // Those that moved on have a UI. Of the rest, this one was the last.
         for element in self.root.flatten() {
             if element.ui().is_none() {

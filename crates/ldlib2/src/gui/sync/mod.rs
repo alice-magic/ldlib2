@@ -26,6 +26,9 @@
 //! 4. Gives a packet that arrives to [`UiPacket::execute`](crate::networking::UiPacket::execute), with the UI
 //!    that the player has open.
 //!
+//! For a UI that a player opens on a server, [`LDMenuTypes`](crate::gui::factory::LDMenuTypes) builds both and has the
+//! snapshot in the packet, and a [menu](crate::gui::holder) is what is ticked and given the packets.
+//!
 //! # No registry
 //!
 //! `ByteBufUtil.writeCustomData(buf, registryAccess())` hands every codec the registries of the world, to turn an

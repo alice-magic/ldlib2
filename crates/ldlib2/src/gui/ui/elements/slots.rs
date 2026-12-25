@@ -1,11 +1,12 @@
 //! `elements.inventory.InventorySlots` — the player's inventory: three rows of nine, and the hotbar.
 //!
-//! Each is an [`ItemSlot`] with nothing in it. What is in it is the game's, so whoever has the inventory
-//! gives [`InventorySlots::set_slot`] a closure that makes one, given its number there, and with
-//! [`bind_source`](super::bind_source) has it show what is at that number. In Java that is
-//! `slot.bind(new Slot(inventory, index))` when the element enters a UI with a player.
+//! Each is an [`ItemSlot`] with nothing in it until [`InventorySlots::bind`] has it look into an inventory.
+//! Java does that when the element enters the UI of a menu, with the inventory of whoever has it open. Here
+//! whoever makes the UI is given that [player](crate::gui::holder::MenuPlayer). For another element in place
+//! of the slots there is [`InventorySlots::set_slot`].
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use taffy::{AlignContent, FlexDirection};
 
@@ -13,6 +14,8 @@ use super::super::style::properties::PropertyRegistry as P;
 use super::super::widget::{UIElement, Widget};
 use super::Toolkit;
 use super::stacks::ItemSlot;
+use crate::gui::slot::ItemHandlerSlot;
+use crate::misc::ItemHandler;
 
 /// How many slots are in a row.
 const COLUMNS: usize = 9;
@@ -54,7 +57,17 @@ impl InventorySlots {
         slots
     }
 
-    /// `bind` — has `make` make every slot anew. Each gets the id `inventory_0` and so on, and the
+    /// `onModularUIChanged` — binds each slot to its number in `inventory`.
+    pub fn bind(&self, inventory: &Rc<dyn ItemHandler>) -> &Self {
+        for (index, slot) in self.slots.borrow().iter().enumerate() {
+            if let Some(slot) = slot.widget::<ItemSlot>() {
+                slot.bind(ItemHandlerSlot::new(Rc::clone(inventory), index));
+            }
+        }
+        self
+    }
+
+    /// `new Row()` — has `make` make every slot anew. Each gets the id `inventory_0` and so on, and the
     /// property `is-player-slot`.
     pub fn set_slot(&self, make: impl Fn(usize) -> UIElement) -> &Self {
         for row in self.rows.iter().chain([&self.hotbar]) {
@@ -104,6 +117,7 @@ mod tests {
     use super::super::{Bindable, ReadStyle, bind_source};
     use super::*;
     use crate::gui::ui::widget::fixture::restyle;
+    use crate::misc::ItemStackTransfer;
     use crate::utils::data::ItemStack;
     use glam::Vec2;
 
@@ -141,6 +155,22 @@ mod tests {
             Vec2::new(36.0, 0.0),
             "in the middle"
         );
+    }
+
+    #[test]
+    fn slots_are_bound_to_their_number_in_an_inventory() {
+        let bench = Bench::new();
+        let element = bench.load("<inventory-slots/>");
+        let own = of::<InventorySlots>(&element);
+        let items = Rc::new(ItemStackTransfer::new(36));
+        items.set_stack(35, Some(ItemStack::of("a:b", 1)));
+        let inventory: Rc<dyn ItemHandler> = items;
+        own.bind(&inventory);
+        for (index, slot) in own.slots().iter().enumerate() {
+            let slot = of::<ItemSlot>(slot);
+            assert_eq!(slot.value(), inventory.stack(index));
+            assert_eq!(slot.slot().unwrap().index(), index);
+        }
     }
 
     #[test]

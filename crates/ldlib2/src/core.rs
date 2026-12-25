@@ -76,7 +76,7 @@
 //! | `shader/` | geometry shaders, and `#define`s | [`client::shader`](crate::client::shader) |
 //! | `ui/render/` | notice whoever draws in between, and count it | [`DrawList`](crate::gui::ui::rendering::batch::DrawList). Nobody can |
 //! | `ui/GuiGraphicsMixin` | the size of a window that is not the game's | [`Surface`](crate::gui::ui::rendering::Surface) |
-//! | `ui/`, screens and menus | have a UI in the game's screens, and tell of a menu that is made | [`Client`](crate::client::Client) for a screen of its own. One in the game's own is the host's to put there |
+//! | `ui/`, screens and menus | have a UI in the game's screens, and tell of a menu that is made | [`Client`](crate::client::Client) for a screen of its own, and [`gui::holder`](crate::gui::holder) for a menu. One in the game's own is the host's to put there |
 //! | `ui/`, mouse, keyboard and clipboard | keep the user out of a test | [`uitest::Input`](crate::uitest::Input), [`HarnessGame`](crate::uitest::HarnessGame) |
 //! | `SimpleTextureMixin` | the size of an image | [`GuiHost::image_size`](crate::gui::ui::rendering::GuiHost::image_size) |
 //! | `PackConfigMixin`, `ReloadableResourceManagerMixin` | have the `ldlib2` folder as a pack | [`utils::assets`](crate::utils::assets) |
@@ -107,11 +107,12 @@
 //! `plugin` finds classes that want to be called once the library is there. Whoever makes a [`Server`] or a
 //! `Client` has it on the next line.
 //!
-//! # What is missing
+//! # Menus
 //!
-//! A menu. In Java that is a UI on both sides, and a container of the game that opens the two and keeps them:
-//! `gui.factory` and `gui.holder`, which are not ported. [`ServerHost::open_ui`] says which UI a player is to see, and
-//! opening it is up to the host. What the two then tell each other is [`gui::sync`](crate::gui::sync).
+//! A UI on both sides, and the slots in it, is a [`ModularUIContainerMenu`](crate::gui::holder::ModularUIContainerMenu).
+//! A host has one [`LDMenuTypes`](crate::gui::factory::LDMenuTypes) for each side next to what is here, and answers
+//! [`ServerHost::open_ui`] with [`LDMenuTypes::player_ui`](crate::gui::factory::LDMenuTypes::player_ui). What the two
+//! then tell each other is [`gui::sync`](crate::gui::sync).
 //!
 //! # What was dropped
 //!

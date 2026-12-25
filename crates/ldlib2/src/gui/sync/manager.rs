@@ -44,6 +44,12 @@
 //! whenever `is_to_sync` is. So a tick never has a value in it that the snapshot had not, and right after the
 //! snapshot it has none at all but for those that are [always](super::SyncStrategy::Always) sent.
 //!
+//! # Slots
+//!
+//! The slots of a [menu](crate::gui::holder) are numbered here as well, for the same reason: `ItemSlot` adds its own
+//! at the moment it enters the UI or is bound, which is when it does so to the other side. Nothing is sent about them.
+//! What is in one is the game's to say, by that number.
+//!
 //! # What waits for an answer
 //!
 //! `returnCallbacks` has a callback for every [`request`](UISyncManager::request), and Java takes one out when the
@@ -79,6 +85,8 @@ use serde_json::{Value, from_value};
 use super::rpc::{RpcBody, RpcEvent};
 use super::value::{ById, SyncData, SyncValue, Synced};
 use crate::r#async::contained;
+use crate::gui::slot::ItemHandlerSlot;
+use crate::gui::ui::widget::UIElement;
 use crate::networking::UiPacket;
 use crate::syncdata::{Reader, Writer, encode};
 use crate::utils::identity::IdentityMap;
@@ -212,6 +220,9 @@ type Answer = Box<dyn FnOnce(Value) -> bool>;
 
 type Send = Rc<dyn Fn(UiPacket)>;
 
+/// A slot, and the element that shows it.
+pub(crate) type MenuSlot = (Rc<ItemHandlerSlot>, UIElement);
+
 #[derive(Default)]
 struct State {
     values: RefCell<IdentityMap<ById<dyn Synced>>>,
@@ -222,6 +233,8 @@ struct State {
     /// `eventID`.
     next_request: Cell<u64>,
     ticks: Cell<u64>,
+    /// `AbstractContainerMenu.slots` and `ldlib2$itemSlotMap`. None is ever taken out.
+    slots: RefCell<Vec<MenuSlot>>,
 }
 
 /// `UISyncManager`. A clone is the same manager.
@@ -384,6 +397,26 @@ impl UISyncManager {
         let mut result = Err(SyncError::Panicked(name.to_owned()));
         contained(|| result = value.0.read(&entry.payload));
         result
+    }
+
+    // ---- slots ----
+
+    /// `addSlot` — it gets the next number, unless it has one.
+    pub(crate) fn add_slot(&self, slot: Rc<ItemHandlerSlot>, element: &UIElement) {
+        let mut slots = self.0.slots.borrow_mut();
+        if !slots.iter().any(|(own, _)| Rc::ptr_eq(own, &slot)) {
+            slots.push((slot, element.clone()));
+        }
+    }
+
+    /// By their numbers.
+    pub(crate) fn slots(&self) -> Vec<MenuSlot> {
+        self.0.slots.borrow().clone()
+    }
+
+    /// The UI is gone. An element that is in here may hold this.
+    pub(crate) fn forget_slots(&self) {
+        drop(self.0.slots.take());
     }
 
     // ---- events ----

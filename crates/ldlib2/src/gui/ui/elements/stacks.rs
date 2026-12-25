@@ -7,9 +7,9 @@
 //! - **What an item is called** is the same for all of them, and so it is in [`Game`](super::Game):
 //!   [`item_tooltips`](super::Game::item_tooltips), [`fluid`](super::Game::fluid) and
 //!   [`first_item_of`](super::Game::first_item_of).
-//! - **Which item it is** differs from slot to slot. `bind(handler, index)` is [`bind_source`] with a
-//!   closure that looks there, and whoever wants to know that an item was put in listens with
-//!   [`Bindable::on_change`]. There is no slot object to hold, for reading is all Java's does with one.
+//! - **Which item it is** differs from slot to slot. In a menu it is what an [`ItemHandlerSlot`] has, by
+//!   [`ItemSlot::bind`]. One that only shows something keeps it itself, or has it from a closure, with
+//!   [`bind_source`]. Whoever wants to know that an item was put in listens with [`Bindable::on_change`].
 //! - **What a click does** is the container's. An item slot leaves a press to the game's own screen, with
 //!   [`UIEvent::leave_to_game`], and tells it where the slot is: [`ItemSlot::menu_position`]. A fluid slot
 //!   calls [`FluidSlot::on_container`], and filling and emptying what the player holds happens there.
@@ -30,6 +30,7 @@
 //! - No item is `None`, and so is one of air or of a count of zero. Nothing else has to be asked.
 //! - `allow-xei-lookup` in XML is read. Java looks whether it is there, and then reads `allow-xei-Lookup`.
 //! - A tooltip does not raise the capacity of a tank that holds more. It says that it does.
+//! - What a file has a slot show is not put into the inventory it is bound to. Java does that.
 //!
 //! [`bind_source`]: super::bind_source
 
@@ -51,6 +52,7 @@ use super::{Bindable, Bound, Own, ReadStyle, Toolkit, method, row, saved_flag};
 use crate::configurator::core::{
     ConfigNumber, ConfiguratorGroup, Editor, NumberEditor, NumberType, Registry,
 };
+use crate::gui::slot::ItemHandlerSlot;
 use crate::utils::data::{CompoundTag, ItemStack};
 use crate::utils::ray::FluidHelper;
 use crate::utils::xml::{Element, FluidStack};
@@ -116,6 +118,9 @@ fn load_lookup(saved: &CompoundTag) -> bool {
 pub struct ItemSlot {
     kit: Toolkit,
     own: Own,
+    /// `slot`. `None` is a `LocalSlot`.
+    slot: RefCell<Option<Rc<ItemHandlerSlot>>>,
+    /// What is in it without one.
     stack: Bound<Option<ItemStack>>,
     preview: RefCell<Option<ItemStack>>,
     /// `editorItemDisplay` — what a file or an editor put in, to look at.
@@ -134,11 +139,34 @@ impl ItemSlot {
         Self {
             kit: kit.clone(),
             own: Own::default(),
+            slot: RefCell::default(),
             stack: Bound::default(),
             preview: RefCell::default(),
             shown: RefCell::default(),
             allows_lookup: Cell::new(true),
         }
+    }
+
+    /// `bind` — its item is what is in `slot` from now on, and what is put in here is put in there. A
+    /// [menu](crate::gui::holder::ModularUIContainerMenu) that has this in its UI has that slot.
+    pub fn bind(&self, slot: impl Into<Rc<ItemHandlerSlot>>) -> &Self {
+        self.slot.replace(Some(slot.into()));
+        self.add_to_menu();
+        self
+    }
+
+    /// `addSlotToTheMenu`.
+    fn add_to_menu(&self) {
+        if let (Some(slot), Some(own)) = (self.slot(), self.own.get())
+            && let Some(ui) = own.ui()
+        {
+            ui.sync_manager().add_slot(slot, &own);
+        }
+    }
+
+    /// `getSlot`, if it was bound to one.
+    pub fn slot(&self) -> Option<Rc<ItemHandlerSlot>> {
+        self.slot.borrow().clone()
     }
 
     /// `draggingItem` and `quickCraftSlots` — shows what the slot would have if what the user is dragging
@@ -209,7 +237,9 @@ impl ItemSlot {
     fn show(&self, stack: Option<ItemStack>) {
         let stack = some_item(stack);
         self.shown.replace(stack.clone());
-        self.set_value(stack, false);
+        if self.slot.borrow().is_none() {
+            self.set_value(stack, false);
+        }
     }
 }
 
@@ -221,9 +251,22 @@ impl Bindable for ItemSlot {
     }
 
     fn set_value(&self, stack: Option<ItemStack>, notify: bool) {
-        if self.stack.replace(some_item(stack)) && notify {
+        let stack = some_item(stack);
+        if stack == self.value() {
+            return;
+        }
+        self.stack.replace(stack.clone());
+        if let Some(slot) = self.slot() {
+            slot.set(stack);
+        }
+        if notify {
             self.stack.notify();
         }
+    }
+
+    fn value(&self) -> Option<ItemStack> {
+        self.slot()
+            .map_or_else(|| self.stack.get(), |slot| slot.stack())
     }
 }
 
@@ -235,6 +278,10 @@ impl Widget for ItemSlot {
     fn init(&self, element: &UIElement) {
         self.own.set(element);
         init_slot(element, skin::ITEM_SLOT);
+        element.on(
+            EventKind::UiChanged,
+            method(element, |own: &Self, _| own.add_to_menu()),
+        );
         element.on(EventKind::MouseDown, UIEvent::leave_to_game);
         element.on(
             EventKind::HoverTooltips,
@@ -612,6 +659,7 @@ mod tests {
     use super::*;
     use crate::gui::ui::widget::ModularUI;
     use crate::gui::ui::widget::fixture::restyle;
+    use crate::misc::{ItemHandler, ItemStackTransfer};
 
     fn water(amount: i32) -> FluidStack {
         FluidStack {
@@ -654,6 +702,32 @@ mod tests {
         slot.set_value(None, true);
         slot.set_value(Some(ItemStack::of("minecraft:air", 1)), true);
         assert_eq!(heard.get(), 1);
+    }
+
+    #[test]
+    fn a_slot_that_is_bound_has_what_is_in_the_inventory() {
+        let bench = Bench::new();
+        let element = bench.load(r#"<item-slot item="stone" count="3"/>"#);
+        let slot = of::<ItemSlot>(&element);
+        let items = Rc::new(ItemStackTransfer::new(2));
+        slot.bind(ItemHandlerSlot::new(
+            Rc::<ItemStackTransfer>::clone(&items),
+            1,
+        ));
+        assert_eq!(slot.value(), None, "what a file shows is no item");
+        let heard = Rc::new(Cell::new(0));
+        let count = Rc::clone(&heard);
+        slot.on_change(move |_| count.set(count.get() + 1));
+        let dirt = |count| Some(ItemStack::of("minecraft:dirt", count));
+        items.set_stack(1, dirt(2));
+        assert_eq!((slot.value(), slot.lookup()), (dirt(2), dirt(2)));
+        slot.set_value(dirt(2), true);
+        assert_eq!(heard.get(), 0, "it is that already");
+        slot.set_value(dirt(5), true);
+        assert_eq!((items.stacks(), heard.get()), (vec![None, dirt(5)], 1));
+        // Nor does it become one when the element is read again.
+        slot.load(&element, &slot.save());
+        assert_eq!(items.stacks(), [None, dirt(5)]);
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //! happen rather than hidden.
 
 pub mod editor;
+pub mod factory;
+pub mod holder;
+pub mod slot;
 pub mod sync;
 pub mod texture;
 pub mod ui;

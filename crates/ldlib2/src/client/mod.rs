@@ -25,6 +25,7 @@
 //! |---|---|---|
 //! | the game starts | [`Client::new`], and [`EditorSettings`] with [`Client::config`] in it | the constructor of `ClientProxy` |
 //! | resource packs were loaded | [`Client::reload`] | `RegisterClientReloadListenersEvent`, `RegisterShadersEvent` |
+//! | a menu arrives | [`LDMenuTypes::read`](crate::gui::factory::LDMenuTypes::read), and [`Client::open_menu`] | `RegisterMenuScreensEvent` |
 //! | every tick | [`Client::tick`] | `ClientTickEvent.Post` |
 //! | the HUD is drawn | [`Client::draw_huds`] | `RegisterGuiLayersEvent` |
 //! | a screen is drawn | [`Client::draw_screen`] | `ScreenEvent.Render` |
@@ -73,8 +74,8 @@
 //! - `registry` finds classes by an annotation and has a map of them. Each map of a client is where it is used:
 //!   [`ElementRegistry`], [`RendererRegistry`](renderer::RendererRegistry), and
 //!   [`Toolkit::register`] for what is built in. The plain one is in [`registry`](crate::registry).
-//! - `gui.event` and `gui.slot` are about `AbstractContainerMenu` and its slots, which an
-//!   [`ItemSlot`](crate::gui::ui::elements::stacks::ItemSlot) does without.
+//! - `gui.event` and `gui.slot` are about menus, and are with [them](crate::gui::holder) and in
+//!   [`gui::slot`](crate::gui::slot).
 //! - `plugin`, `integration` and `core.mixins` are in [`core`](crate::core), which says what became of them.
 //!
 //! `networking` is [a module of its own](crate::networking).
@@ -112,6 +113,7 @@ use self::shader::ShaderLibrary;
 use self::window::{WindowId, Windows};
 use crate::core::Platform;
 use crate::gui::editor::EditorTools;
+use crate::gui::holder::ModularUIContainerMenu;
 use crate::gui::texture::AtlasSprite;
 use crate::gui::ui::elements::{Game, Toolkit};
 use crate::gui::ui::rendering::batch::{DrawList, Material, Mesh};
@@ -336,6 +338,18 @@ impl Client {
         let ui = self.run(ui, now);
         self.screen = Some(ui.clone());
         ui
+    }
+
+    /// `setScreen(new ModularUIContainerScreen(menu))` — the UI of a menu, which runs already. Once it was
+    /// closed the server has to open another.
+    pub fn open_menu(&mut self, menu: &ModularUIContainerMenu) {
+        let ui = menu.ui();
+        if self.screen.as_ref() == Some(ui) {
+            return;
+        }
+        self.close_screen();
+        self.sheets.borrow_mut().register_engine(ui.styles());
+        self.screen = Some(ui.clone());
     }
 
     /// `Screen.onClose`. False when there is none.
