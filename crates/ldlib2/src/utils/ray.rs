@@ -197,7 +197,7 @@ fn entry_face(axis: usize, forwards: bool) -> Direction {
 ///
 /// A ray that begins inside a box has no face to come in through. The game reports a point just
 /// ahead of the start and the face looking back at the viewer.
-fn clip(shape: &[Aabb], start: DVec3, end: DVec3) -> Option<(Direction, DVec3)> {
+pub(crate) fn clip(shape: &[Aabb], start: DVec3, end: DVec3) -> Option<(Direction, DVec3)> {
     let delta = end - start;
     if delta.length_squared() < EPSILON {
         return None;

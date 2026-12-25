@@ -40,7 +40,7 @@ use super::super::widget::{Drag, EventKind, UIElement, UIEvent, Widget};
 use super::{Own, Toolkit, method};
 use crate::math::{Eases, IEase};
 use crate::utils::data::{BlockInfo, BlockPos, BlockPosFace, BlockState, ItemStack};
-use crate::utils::ray::RayTraceHelper;
+use crate::utils::ray::{BlockHit, RayTraceHelper};
 use crate::utils::shape::Aabb;
 use crate::utils::virtual_level::{BlockGetter, VirtualLevel};
 
@@ -419,6 +419,11 @@ impl Scene {
 
     /// `rayTrace` — the face at a point, in the space the element is laid out in.
     pub fn face_at(&self, at: Vec2) -> Option<BlockPosFace> {
+        self.hit_at(at).map(|hit| hit.face)
+    }
+
+    /// `getLastHit` — the same, with the point on it.
+    pub fn hit_at(&self, at: Vec2) -> Option<BlockHit> {
         let own = self.own.get()?;
         let at = at - own.content_position();
         let (start, way) = self.camera.get().ray(at, own.content_size())?;
@@ -428,7 +433,7 @@ impl Scene {
         let (from, to) = (start + way * (enters - LEAD), start + way * (leaves + LEAD));
         let (level, shapes) = (self.level(), Rc::clone(&self.shapes.borrow()));
         let air = BlockState::default();
-        let hit = RayTraceHelper::ray_trace_range(from, to, |pos| {
+        RayTraceHelper::ray_trace_range(from, to, |pos| {
             if !self.core.borrow().contains(&pos.to_array()) {
                 return Vec::new();
             }
@@ -439,8 +444,7 @@ impl Scene {
             } else {
                 shapes(&state)
             }
-        });
-        hit.map(|hit| hit.face)
+        })
     }
 
     /// `getLastHoverItem` — the item of the block under the pointer.

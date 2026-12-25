@@ -50,6 +50,11 @@ impl<T> HistoryStack<T> {
         self.current.as_ref()
     }
 
+    /// `getUndoStack` with the current state after it, the oldest first.
+    pub fn past(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.undo.iter().chain(&self.current)
+    }
+
     /// `replaceCurrent` — swap the current state without touching undo or redo, for loading.
     pub fn replace_current(&mut self, value: T) {
         self.current = Some(value);
