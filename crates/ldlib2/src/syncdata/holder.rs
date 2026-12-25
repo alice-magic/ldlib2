@@ -1,480 +1,850 @@
-//! `com.lowdragmc.lowdraglib2.syncdata.holder` — the holder side of the stack.
+//! `com.lowdragmc.lowdraglib2.syncdata.holder` — sending, saving and calling what a storage holds.
 //!
-//! Java's `ISyncMangedHolder` mixes six responsibilities into every block entity: `sync(force)`,
-//! `passivelySync`, `serializeInitialData`/`deserializeInitialData`, `handleSyncPacket`, and the
-//! async hooks. [`SyncHolder`] is those, as a trait; [`ManagedHolder`], [`PersistManagedHolder`]
-//! and [`RpcManagedHolder`] are the three the storage, save and RPC sides need.
+//! As in Java these are interfaces that do the work in default methods. A type says where its
+//! [storage](ManagedHolder::root_storage) is, and has the rest:
 //!
-//! `SyncPacketBatch` batches block-entity updates and skips chunks nobody is watching. Java tracks
-//! the unwatched set per level in a weak map and splits a batch into entries, singles and custom
-//! packets in `build(level, updates)`. Here there is no level and no server, so the batch keeps
-//! its own unwatched set and [`SyncPacketBatch::build`] does the one job that survives: packing
-//! payloads so no packet exceeds [`SyncPacketBatch::MAX_PACKET_BYTES`].
+//! | Java | Here |
+//! |---|---|
+//! | `IManagedHolder` | [`ManagedHolder`]. The level and the chunk are the caller's |
+//! | `ISyncMangedHolder` | [`SyncHolder`] |
+//! | `IPersistManagedHolder` | [`PersistManagedHolder`] |
+//! | `IRPCManagedHolder` | [`RpcManagedHolder`] |
+//! | `SyncPacketBatch`, `SPacketAutoSyncBlockEntities.pack` | [`SyncPacketBatch`] |
+//! | `SyncValueHolder` | [`SyncValueHolder`] |
+//! | `blockentity/` | [`BlockEntityHolder`](crate::syncdata::BlockEntityHolder) |
 //!
-//! The initial-sync shape is kept verbatim — `{custom: …, managed: [{d: …}, …]}` — because a saved
-//! world from the Java side should still read.
+//! There is no network here, so nothing is sent. What Java makes a packet of is returned: a
+//! [`SyncUpdate`], or the bytes of a call. Where Java throws because the two sides do not agree on what
+//! the fields are, the methods here return false or an error, and change nothing they cannot make
+//! sense of.
+//!
+//! `IAsyncLogic` is not here either. It is a thread that calls [`SyncHolder::passively_sync`] every
+//! period, and whoever has such a thread calls [`SyncPacketBatch::sync`] from it.
 
-use crate::syncdata::accessor::Policy;
-use crate::syncdata::ref_impl::{DynRef as DynRefLike, Ref as ManagedRef};
-use crate::syncdata::rpc::{RpcMethod, RpcSender};
-use crate::syncdata::storage::{FieldManagedStorage, FieldUpdateListener};
-use crate::syncdata::subscription::Subscription;
+use crate::syncdata::accessor::Accessor;
+use crate::syncdata::bitset::BitSet;
+use crate::syncdata::field::KeyFlags;
+use crate::syncdata::r#ref::{FieldContent, Ref};
+use crate::syncdata::rpc::{BoundRpc, RpcError, RpcSender};
+use crate::syncdata::storage::{ManagedStorage, apply_changes};
 use crate::syncdata::var::Var;
-use serde::de::DeserializeOwned;
+use crate::syncdata::wire::{Reader, Writer};
+use crate::utils::tag::TagUtils;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
-/// One batched update: which chunk it belongs to, and its bytes.
-#[derive(Debug, Clone)]
-pub struct SyncPacket {
-    /// The chunk the update belongs to, in chunk coordinates.
-    pub chunk: (i32, i32),
-    /// The encoded update.
-    pub payload: Vec<u8>,
+/// `ChunkPos`.
+pub type ChunkPos = (i32, i32);
+
+/// `IManagedHolder`.
+pub trait ManagedHolder {
+    /// `getRootStorage`.
+    fn root_storage(&self) -> Rc<dyn ManagedStorage>;
 }
 
-/// `SyncPacketBatch` — queued block-entity updates, packed and filtered.
-#[derive(Default)]
-pub struct SyncPacketBatch {
-    packets: Vec<SyncPacket>,
-    /// Chunks no client is watching. Java keeps this per level in a weak map.
-    unwatched: HashSet<(i32, i32)>,
-    max_bytes: usize,
+/// What changed in a holder, which is what `createSyncPacket` is given.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SyncUpdate {
+    /// Which of the synced fields are in it.
+    pub changed: BitSet,
+    /// Their values, in that order.
+    pub data: Vec<u8>,
+    /// What [`SyncHolder::write_custom_sync_data`] wrote.
+    pub extra: Map<String, Value>,
 }
 
-impl SyncPacketBatch {
-    /// `MAX_PACKET_BYTES` — 256 KiB, as Java's does.
+impl SyncUpdate {
+    /// `Entry.write`.
+    pub fn write(&self, writer: &mut Writer) {
+        writer.write_bytes(&self.changed.to_bytes());
+        writer.write_bytes(&self.data);
+        writer.write_bool(!self.extra.is_empty());
+        if !self.extra.is_empty() {
+            writer.write_value(&Value::Object(self.extra.clone()));
+        }
+    }
+
+    /// `Entry.read`. `None` when it was damaged on the way.
+    pub fn read(reader: &mut Reader<'_>) -> Option<Self> {
+        let changed = BitSet::from_bytes(&reader.read_bytes());
+        let data = reader.read_bytes();
+        let extra = match reader.read_bool().then(|| reader.read_value()) {
+            Some(Value::Object(extra)) => extra,
+            _ => Map::new(),
+        };
+        let update = Self {
+            changed,
+            data,
+            extra,
+        };
+        (!reader.has_failed()).then_some(update)
+    }
+
+    /// `Entry.sizeBound` — at least as many bytes as it takes, with a position and a type before it.
+    pub fn size_bound(&self) -> usize {
+        let mut writer = Writer::new();
+        self.write(&mut writer);
+        32 + writer.as_bytes().len()
+    }
+}
+
+/// `ISyncMangedHolder`.
+pub trait SyncHolder: ManagedHolder {
+    /// `writeCustomSyncData` — adds to every sync, the initial one included.
+    ///
+    /// **Deviation.** For a [`SyncPacketBatch`] Java calls this at the end of the period. Here it goes
+    /// with the fields it is sent with, when they are read.
+    fn write_custom_sync_data(&self, _out: &mut Map<String, Value>) {}
+
+    /// `readCustomSyncData` — reads what [`write_custom_sync_data`](Self::write_custom_sync_data) wrote.
+    fn read_custom_sync_data(&self, _data: &Map<String, Value>) {}
+
+    /// The first half of `sync` — looks which fields changed. They count as changed for saving from here
+    /// on, whether they are sent or not. Returns whether there is anything to send.
+    fn detect_changes(&self) -> bool {
+        let storage = self.root_storage();
+        for field in storage.non_lazy_fields() {
+            field.update();
+        }
+        storage.has_dirty_sync_fields()
+    }
+
+    /// The second half of `sync` — takes what is dirty, or everything when `force` is set. `None` when
+    /// that is nothing.
+    fn take_update(&self, force: bool) -> Option<SyncUpdate> {
+        let storage = self.root_storage();
+        if !force && !storage.has_dirty_sync_fields() {
+            return None;
+        }
+        let mut update = SyncUpdate::default();
+        let mut writer = Writer::new();
+        for (i, field) in storage.sync_fields().iter().enumerate() {
+            if force || field.is_sync_dirty() {
+                update.changed.set(i);
+                field.read_sync_to_stream(&mut writer);
+                field.clear_sync_dirty();
+            }
+        }
+        update.data = writer.into_bytes();
+        self.write_custom_sync_data(&mut update.extra);
+        Some(update)
+    }
+
+    /// `sync(force)` — what is to be sent to everyone who sees the holder.
+    ///
+    /// The first one has every field in it, changed or not: a new field is dirty. Of an object in a
+    /// field only what is dirty in it is sent, with `force` as well.
+    ///
+    /// **Deviation.** Java says that `force` syncs all fields, and does so only if one of them changed.
+    /// Here it always does.
+    fn sync(&self, force: bool) -> Option<SyncUpdate> {
+        self.detect_changes();
+        self.take_update(force)
+    }
+
+    /// `passivelySync`.
+    fn passively_sync(&self) -> Option<SyncUpdate> {
+        self.sync(false)
+    }
+
+    /// `handleSyncPacket` — writes an update into the fields, and tells their listeners. False when some
+    /// of it could not be read. The fields that was for are as they were.
+    fn handle_sync_packet(&self, update: &SyncUpdate) -> bool {
+        let mut reader = Reader::new(&update.data);
+        let is_read = apply_changes(&*self.root_storage(), &update.changed, &mut reader);
+        self.read_custom_sync_data(&update.extra);
+        is_read
+    }
+
+    /// `serializeInitialData` — everything a client needs that sees the holder for the first time, as
+    /// `{"custom": …, "managed": [{"d": …}, …]}`. An empty part is left out.
+    fn serialize_initial_data(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        let mut custom = Map::new();
+        self.write_custom_sync_data(&mut custom);
+        if !custom.is_empty() {
+            out.insert("custom".into(), custom.into());
+        }
+        let fields = self.root_storage().sync_fields();
+        if !fields.is_empty() {
+            let entry = |field: &Rc<Ref>| json!({"d": field.read_initial_sync()});
+            out.insert("managed".into(), fields.iter().map(entry).collect());
+        }
+        out
+    }
+
+    /// `deserializeInitialData`. False when some of it could not be read, and with that all of
+    /// `managed` when it does not have as many entries as there are fields.
+    fn deserialize_initial_data(&self, data: &Map<String, Value>) -> bool {
+        let empty = Map::new();
+        let custom = data.get("custom").and_then(Value::as_object);
+        self.read_custom_sync_data(custom.unwrap_or(&empty));
+        let fields = self.root_storage().sync_fields();
+        let entries = data.get("managed").and_then(Value::as_array);
+        let entries = entries.map_or(&[][..], |entries| entries);
+        if entries.len() != fields.len() {
+            return false;
+        }
+        let mut is_read = true;
+        for (field, entry) in fields.iter().zip(entries) {
+            is_read &= entry.get("d").is_some_and(|d| field.write_initial_sync(d));
+        }
+        is_read
+    }
+}
+
+/// `IPersistManagedHolder`.
+pub trait PersistManagedHolder: ManagedHolder {
+    /// `saveCustomPersistedData` — adds to every save.
+    fn save_custom_persisted_data(&self, _out: &mut Map<String, Value>, _for_drop: bool) {}
+
+    /// `loadCustomPersistedData` — reads what
+    /// [`save_custom_persisted_data`](Self::save_custom_persisted_data) wrote.
+    fn load_custom_persisted_data(&self, _data: &Map<String, Value>) {}
+
+    /// `saveManagedPersistentData` — saves the `@Persisted` fields into `tag`, under `managed`. For what
+    /// a broken block drops it is only those that are `@DropSaved` too.
+    ///
+    /// False when there is no place for a field, as there is none for `a.b` once `a` is a number.
+    fn save_managed_persistent_data(&self, tag: &mut Map<String, Value>, for_drop: bool) -> bool {
+        let mut managed = Map::new();
+        let mut is_saved = true;
+        for field in self.root_storage().persisted_fields() {
+            if !for_drop || field.flags().drop_saved {
+                let (key, value) = (field.persisted_key(), field.read_persisted());
+                is_saved &= TagUtils::set_tag_extended(&mut managed, &key, value);
+            }
+        }
+        let mut custom = Map::new();
+        self.save_custom_persisted_data(&mut custom, for_drop);
+        if !custom.is_empty() {
+            managed.insert("custom".into(), custom.into());
+        }
+        if !managed.is_empty() {
+            tag.insert("managed".into(), managed.into());
+        }
+        is_saved
+    }
+
+    /// `loadManagedPersistentData`. A field that was not saved is left as it is. False when one was, and
+    /// cannot be read.
+    fn load_managed_persistent_data(&self, tag: &Map<String, Value>) -> bool {
+        let empty = Map::new();
+        let part = |of: &Map<String, Value>, key| of.get(key).and_then(Value::as_object).cloned();
+        let managed = part(tag, "managed").unwrap_or_default();
+        let mut is_read = true;
+        for field in self.root_storage().persisted_fields() {
+            if let Some(saved) = TagUtils::get_tag_extended(&managed, &field.persisted_key()) {
+                is_read &= field.write_persisted(saved);
+            }
+        }
+        self.load_custom_persisted_data(&part(&managed, "custom").unwrap_or(empty));
+        is_read
+    }
+}
+
+/// `IRPCManagedHolder`.
+///
+/// An object is named by its place among [`ManagedStorage::rpc_methods`], as it is in Java by that in
+/// `getManaged`. For a holder that is one object that is 0.
+pub trait RpcManagedHolder: ManagedHolder {
+    /// `getRPCMethod`.
+    fn rpc_method(&self, object: u64, name: &str) -> Result<BoundRpc, RpcError> {
+        let objects = self.root_storage().rpc_methods();
+        let methods = usize::try_from(object).ok().and_then(|i| objects.get(i));
+        let methods = methods.ok_or(RpcError::UnknownObject(object))?;
+        let method = methods.iter().find(|method| method.meta().name == name);
+        method
+            .cloned()
+            .ok_or_else(|| RpcError::UnknownMethod(name.to_owned()))
+    }
+
+    /// `parseArgs2Bytes` — a call, for `rpcToServer`, `rpcToPlayer` or `rpcToTracking` to send.
+    fn encode_rpc(&self, object: u64, name: &str, args: &[Value]) -> Result<Vec<u8>, RpcError> {
+        let method = self.rpc_method(object, name)?;
+        let mut writer = Writer::new();
+        writer.write_var_int(object);
+        writer.write_str(name);
+        method.meta().write_args(&mut writer, args)?;
+        Ok(writer.into_bytes())
+    }
+
+    /// `handleRPCPacket` — makes the call that [`encode_rpc`](Self::encode_rpc) wrote.
+    fn handle_rpc_packet(&self, sender: &RpcSender, data: &[u8]) -> Result<(), RpcError> {
+        let mut reader = Reader::new(data);
+        let object = reader.read_var_int();
+        let name = reader.read_str();
+        if reader.has_failed() {
+            return Err(RpcError::Malformed);
+        }
+        self.rpc_method(object, &name)?.invoke(sender, &mut reader)
+    }
+}
+
+/// `SyncPacketBatch` — the updates of one period, by chunk. Nothing is put together for a chunk that
+/// nobody watched the last time it was asked.
+///
+/// `K` is what tells one holder from another where the updates are received, such as its position.
+///
+/// Java makes one per period, and keeps who watches what per level in a static. This one is kept for as
+/// long as the level is.
+pub struct SyncPacketBatch<K> {
+    updates: BTreeMap<ChunkPos, Vec<(K, SyncUpdate)>>,
+    /// `UNWATCHED` — the chunks nobody watched when [`send`](Self::send) last looked.
+    unwatched: HashSet<ChunkPos>,
+}
+
+impl<K> Default for SyncPacketBatch<K> {
+    fn default() -> Self {
+        Self {
+            updates: BTreeMap::new(),
+            unwatched: HashSet::new(),
+        }
+    }
+}
+
+impl<K> SyncPacketBatch<K> {
+    /// `MAX_PACKET_BYTES`.
     pub const MAX_PACKET_BYTES: usize = 256 * 1024;
 
-    /// An empty batch with the default limit.
+    /// A batch without updates. Every chunk may be watched.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// An empty batch with a custom limit.
-    pub fn with_max_bytes(max_bytes: usize) -> Self {
-        Self {
-            packets: Vec::new(),
-            unwatched: HashSet::new(),
-            max_bytes,
-        }
-    }
-
-    /// `offer(packet)` — queue an update.
-    pub fn offer(&mut self, packet: SyncPacket) {
-        self.packets.push(packet);
-    }
-
-    /// `deferUnwatched(chunk)` — remember that nobody is watching this chunk.
-    pub fn defer_unwatched(&mut self, chunk: (i32, i32)) {
-        self.unwatched.insert(chunk);
-    }
-
-    /// Whether `chunk` is currently unwatched.
-    pub fn is_unwatched(&self, chunk: (i32, i32)) -> bool {
-        self.unwatched.contains(&chunk)
-    }
-
-    /// Stop deferring `chunk`.
-    pub fn mark_watched(&mut self, chunk: (i32, i32)) {
-        self.unwatched.remove(&chunk);
-    }
-
-    /// `build(level, updates)` — the queued updates, minus the unwatched chunks, packed so no
-    /// packet exceeds [`MAX_PACKET_BYTES`](Self::MAX_PACKET_BYTES).
+    /// `ISyncMangedHolder.sync`, from an async period: puts what changed in `holder` into the batch.
+    /// Returns whether there was anything.
     ///
-    /// A payload larger than the limit on its own is emitted as one packet rather than dropped,
-    /// which is what Java's oversized entries do.
-    pub fn build(&self) -> Vec<SyncPacket> {
-        let mut out: Vec<SyncPacket> = Vec::new();
-        let mut current: Vec<SyncPacket> = Vec::new();
-        let mut current_bytes = 0usize;
+    /// While nobody watches the chunk the changes stay marked, unless `force` is set. Whoever starts to
+    /// watch it gets them with the values the fields have by then.
+    pub fn sync(
+        &mut self,
+        holder: &(impl SyncHolder + ?Sized),
+        key: K,
+        chunk: ChunkPos,
+        force: bool,
+    ) -> bool {
+        let has_changes = holder.detect_changes();
+        if !force && (!has_changes || self.defer_unwatched(chunk)) {
+            return false;
+        }
+        let update = holder.take_update(force);
+        update
+            .map(|update| self.offer(chunk, key, update))
+            .is_some()
+    }
 
-        for packet in &self.packets {
-            if self.unwatched.contains(&packet.chunk) {
+    /// `offer`.
+    pub fn offer(&mut self, chunk: ChunkPos, key: K, update: SyncUpdate) {
+        self.updates.entry(chunk).or_default().push((key, update));
+    }
+
+    /// `deferUnwatched` — whether nobody watched `chunk`, so that a change in it can wait. If so,
+    /// [`send`](Self::send) looks at it again.
+    pub fn defer_unwatched(&mut self, chunk: ChunkPos) -> bool {
+        let can_wait = self.unwatched.contains(&chunk);
+        if can_wait {
+            self.updates.entry(chunk).or_default();
+        }
+        can_wait
+    }
+
+    /// `run` — the end of the period. Asks for each chunk whether anybody watches it, and gives `send`
+    /// the [packets](Self::pack) for those that are.
+    ///
+    /// The updates for one nobody watches are gone. Its fields are synced as a whole to whoever comes to
+    /// see it.
+    pub fn send(
+        &mut self,
+        is_watched: impl Fn(ChunkPos) -> bool,
+        mut send: impl FnMut(ChunkPos, Vec<Vec<(K, SyncUpdate)>>),
+    ) {
+        for (chunk, updates) in std::mem::take(&mut self.updates) {
+            if !is_watched(chunk) {
+                self.unwatched.insert(chunk);
                 continue;
             }
-
-            let size = packet.payload.len();
-            if !current.is_empty() && current_bytes + size > self.max_bytes {
-                out.append(&mut current);
-                current_bytes = 0;
-            }
-
-            current_bytes += size;
-            current.push(packet.clone());
-        }
-
-        if !current.is_empty() {
-            out.append(&mut current);
-        }
-
-        out
-    }
-
-    /// Take the queued updates, leaving the batch empty. The unwatched set survives, as Java's
-    /// does across batches.
-    pub fn take(&mut self) -> Vec<SyncPacket> {
-        std::mem::take(&mut self.packets)
-    }
-
-    /// How many updates are queued.
-    pub fn len(&self) -> usize {
-        self.packets.len()
-    }
-
-    /// Whether nothing is queued.
-    pub fn is_empty(&self) -> bool {
-        self.packets.is_empty()
-    }
-
-    /// Total bytes queued.
-    pub fn total_bytes(&self) -> usize {
-        self.packets.iter().map(|p| p.payload.len()).sum()
-    }
-}
-
-/// `ISyncMangedHolder` — the sync face of a holder.
-pub trait SyncHolder {
-    /// `sync(force)`. A forced sync sends even when nothing is dirty.
-    fn sync(&mut self, force: bool);
-
-    /// `passivelySync` — sync only what is dirty.
-    fn passively_sync(&mut self);
-
-    /// `serializeInitialData` — `{custom: …, managed: [{d: …}, …]}`.
-    fn serialize_initial_data(&self) -> Value;
-
-    /// `deserializeInitialData` — read what [`serialize_initial_data`](SyncHolder::serialize_initial_data) wrote.
-    fn deserialize_initial_data(&mut self, data: &Value);
-
-    /// `handleSyncPacket` — apply one update from the server.
-    fn handle_sync_packet(&mut self, payload: &[u8]);
-}
-
-/// `IManagedHolder` **and** `IManaged`, merged.
-///
-/// Java keeps these as two interfaces: `IManagedHolder` is the block-entity side and `IManaged`
-/// the general side, and between them they declare `getSyncStorage`, `notifyPersistence`,
-/// `onSyncMarkChanged`, `onPersistedMarkChanged`, `addSyncUpdateListener` and `markDirty`. Every
-/// method of one is reachable from the other's, so merging them costs nothing and saves an
-/// implementor from writing the same bridge twice.
-pub trait ManagedHolder {
-    /// `IManaged.getSyncStorage`.
-    fn storage(&self) -> &FieldManagedStorage;
-
-    /// The holder's storage, mutably.
-    fn storage_mut(&mut self) -> &mut FieldManagedStorage;
-
-    /// `IManaged.notifyPersistence` — the holder has just been written to disk.
-    fn notify_persistence(&mut self);
-
-    /// `IManaged.markDirty(name)` — force one field to be re-sent.
-    fn mark_dirty(&mut self, name: &str) {
-        if let Some(r) = self.storage().find(name) {
-            r.mark_as_dirty();
-        }
-    }
-
-    /// `IManaged.addSyncUpdateListener(name, listener)`.
-    ///
-    /// Java resolves the name to a field index and registers per field. Here the listener already
-    /// receives the field name when it fires, so one registration covers every field and the name
-    /// argument is only a filter the caller can apply itself.
-    fn add_sync_update_listener(&mut self, listener: FieldUpdateListener) -> Subscription;
-
-    /// `IManaged.onSyncMarkChanged`.
-    fn on_sync_mark_changed(&mut self, _name: &str, _dirty: bool) {}
-
-    /// `IManaged.onPersistedMarkChanged` — clears the persisted dirt and notifies.
-    fn on_persisted_mark_changed(&mut self, name: &str, dirty: bool) {
-        if dirty {
-            self.notify_persistence();
-            if let Some(r) = self.storage().find(name) {
-                r.clear_persisted_dirty();
+            self.unwatched.remove(&chunk);
+            if !updates.is_empty() {
+                send(chunk, Self::pack(updates, Self::MAX_PACKET_BYTES));
             }
         }
     }
+
+    /// `SPacketAutoSyncBlockEntities.pack` — as few packets as it takes for none to be larger than
+    /// `max_bytes`, in order. An update that is larger by itself has one of its own.
+    pub fn pack(updates: Vec<(K, SyncUpdate)>, max_bytes: usize) -> Vec<Vec<(K, SyncUpdate)>> {
+        let mut packets: Vec<Vec<_>> = Vec::new();
+        let mut size = 0;
+        for (key, update) in updates {
+            let added = update.size_bound();
+            match packets.last_mut() {
+                Some(packet) if size + added <= max_bytes => {
+                    packet.push((key, update));
+                    size += added;
+                }
+                _ => {
+                    packets.push(vec![(key, update)]);
+                    size = added;
+                }
+            }
+        }
+        packets
+    }
 }
 
-/// `IPersistedManagedHolder` — the save face.
-pub trait PersistManagedHolder {
-    /// Refs carrying `@Persisted`.
-    fn persisted_fields(&self) -> Vec<Rc<dyn DynRefLike>>;
-
-    /// Write every dirty persisted field into `out`.
-    fn persist_dirty(&self, out: &mut Map<String, Value>);
-}
-
-/// `SyncValueHolder<T>` — a managed value that owns itself.
-///
-/// Java's version wraps its own `value` field in a `ManagedKey` and calls `createRef(this)`, so
-/// the holder *is* the field. Rust gets the same thing by binding a [`ManagedRef`] to a
-/// [`Var`] it owns: the value lives here, and the ref reads and writes through it, which means
-/// dirtiness, held-back changes and listeners all work on a value that belongs to no block entity.
-///
-/// This is what a mod uses for a settings value or a network payload that is not a field of
-/// anything.
+/// `SyncValueHolder<T>` — a value that is synced and is no field of anything.
 pub struct SyncValueHolder<T> {
-    name: String,
     var: Rc<Var<T>>,
-    reference: ManagedRef<T>,
+    reference: Rc<Ref>,
 }
 
 impl<T: Clone + Serialize + DeserializeOwned + 'static> SyncValueHolder<T> {
-    /// A holder seeded with `value`.
+    /// `new SyncValueHolder(name, type, value)`.
     pub fn new(name: impl Into<String>, value: T) -> Self {
-        let name = name.into();
-        let var = Rc::new(Var::owned(&name, value));
-
-        let read = {
-            let v = Rc::clone(&var);
-            move || v.get()
+        let var = Rc::new(Var::owned(value));
+        let (read, write) = (Rc::clone(&var), Rc::clone(&var));
+        let set = move |value| {
+            write.set(value);
         };
-        let write = {
-            let v = Rc::clone(&var);
-            move |next: T| {
-                v.set(next);
-            }
+        let field = Var::field(move || read.get(), Some(set));
+        let flags = KeyFlags {
+            dest_sync: true,
+            ..KeyFlags::default()
         };
-
+        let content = FieldContent::new(field, &Accessor::unique());
         Self {
-            name: name.clone(),
             var,
-            reference: ManagedRef::new(name, read, write, Policy::Unique, None),
+            reference: Rc::new(Ref::new(name, flags, content)),
         }
     }
 
-    /// The field's name.
+    /// `managedKey.getName()`.
     pub fn name(&self) -> &str {
-        &self.name
+        self.reference.name()
     }
 
-    /// Read the value.
+    /// `getValue`.
     pub fn get(&self) -> T {
         self.var.get()
     }
 
-    /// Write the value, dirtying the ref.
+    /// `setValue`. The ref finds out when it is [updated](Ref::update).
     pub fn set(&self, value: T) {
-        self.reference.set(value);
+        self.var.set(value);
     }
 
-    /// The ref, for wiring into a [`FieldManagedStorage`] or attaching listeners.
-    pub fn reference(&self) -> &ManagedRef<T> {
+    /// `ref`.
+    pub fn reference(&self) -> &Rc<Ref> {
         &self.reference
     }
-
-    /// The underlying var, for declaring a [`ManagedKey`](crate::syncdata::ManagedKey) over it.
-    pub fn var(&self) -> &Rc<Var<T>> {
-        &self.var
-    }
-}
-
-/// `IRpcManagedHolder` — the RPC face.
-pub trait RpcManagedHolder {
-    /// Every `@RPCMethod` the holder declares.
-    fn rpc_methods(&self) -> &[RpcMethod];
-
-    /// Dispatch one call by name. Returns false when no method matches.
-    fn handle_rpc(&self, sender: &dyn RpcSender, method: &str, args: &[Value]) -> bool;
-}
-
-/// Build the `managed` half of an initial-sync packet: one `{d: value}` entry per synced ref.
-pub fn managed_entries(synced: &[&dyn DynRefLike]) -> Value {
-    Value::Array(
-        synced
-            .iter()
-            .map(|r| json!({ "d": r.get_value() }))
-            .collect(),
-    )
-}
-
-/// Read the `managed` half back, applying each `{d: value}` to the matching ref by order.
-pub fn apply_managed_entries(synced: &mut [Rc<dyn DynRefLike>], entries: &Value) -> usize {
-    let Value::Array(items) = entries else {
-        return 0;
-    };
-    let mut applied = 0;
-    for (slot, entry) in synced.iter_mut().zip(items.iter()) {
-        if let Some(value) = entry.get("d") {
-            slot.set_value(value.clone());
-            applied += 1;
-        }
-    }
-    applied
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syncdata::accessor::Policy;
-    use crate::syncdata::ref_impl::Ref;
-    use serde_json::json;
+    use crate::syncdata::accessor::Accessor;
+    use crate::syncdata::field::{FieldHolder, FieldRefs, ManagedKey};
+    use crate::syncdata::rpc::{RpcArgMeta, RpcMethod, RpcMethodMeta};
+    use crate::syncdata::storage::{FieldManagedStorage, MultiManagedStorage};
+    use crate::syncdata::{MarkFn, TypeDesc};
     use std::cell::RefCell;
-    use std::rc::Rc;
 
-    fn int_ref(name: &str, holder: &Rc<RefCell<i32>>) -> Rc<dyn DynRefLike> {
-        Rc::new(
-            Ref::new(
-                name,
-                {
-                    let h = Rc::clone(holder);
-                    move || *h.borrow()
-                },
-                {
-                    let h = Rc::clone(holder);
-                    move |v| *h.borrow_mut() = v
-                },
-                Policy::Unique,
-                None,
-            )
-            .with_lazy(),
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct State {
+        energy: i32,
+        owner: Option<String>,
+        reach: f32,
+        note: String,
+    }
+
+    struct Machine {
+        state: Rc<RefCell<State>>,
+        storage: Rc<dyn ManagedStorage>,
+    }
+
+    impl ManagedHolder for Machine {
+        fn root_storage(&self) -> Rc<dyn ManagedStorage> {
+            Rc::clone(&self.storage)
+        }
+    }
+
+    impl SyncHolder for Machine {
+        fn write_custom_sync_data(&self, out: &mut Map<String, Value>) {
+            let note = self.state.borrow().note.clone();
+            if !note.is_empty() {
+                out.insert("note".into(), note.into());
+            }
+        }
+
+        fn read_custom_sync_data(&self, data: &Map<String, Value>) {
+            if let Some(note) = data.get("note").and_then(Value::as_str) {
+                self.state.borrow_mut().note = note.into();
+            }
+        }
+    }
+
+    impl PersistManagedHolder for Machine {
+        fn save_custom_persisted_data(&self, out: &mut Map<String, Value>, _for_drop: bool) {
+            self.write_custom_sync_data(out);
+        }
+
+        fn load_custom_persisted_data(&self, data: &Map<String, Value>) {
+            self.read_custom_sync_data(data);
+        }
+    }
+
+    impl RpcManagedHolder for Machine {}
+
+    fn key<T: Clone + Serialize + DeserializeOwned + 'static>(
+        name: &str,
+        get: fn(&State) -> T,
+        set: fn(&mut State, T),
+    ) -> ManagedKey<T, State> {
+        ManagedKey::new(
+            name,
+            move |s: &Rc<RefCell<State>>| get(&s.borrow()),
+            Some(move |s: &Rc<RefCell<State>>, value| set(&mut s.borrow_mut(), value)),
+            Accessor::unique(),
         )
+        .persisted()
     }
 
-    #[test]
-    fn batch_offers_and_takes() {
-        let mut batch = SyncPacketBatch::new();
-        assert!(batch.is_empty());
-
-        batch.offer(SyncPacket {
-            chunk: (0, 0),
-            payload: vec![1, 2, 3],
-        });
-        batch.offer(SyncPacket {
-            chunk: (1, 1),
-            payload: vec![4],
-        });
-
-        assert_eq!(batch.len(), 2);
-        assert_eq!(batch.total_bytes(), 4);
-
-        let taken = batch.take();
-        assert_eq!(taken.len(), 2);
-        assert!(batch.is_empty());
+    fn fields() -> FieldHolder<State> {
+        let mut fields = FieldHolder::new("State");
+        let energy = key("energy", |s| s.energy, |s, v| s.energy = v);
+        fields.push(Rc::new(energy.dest_sync()));
+        let owner = key("owner", |s| s.owner.clone(), |s, v| s.owner = v);
+        let owner = owner.persistent_key("info.owner").drop_saved();
+        fields.push(Rc::new(owner.dest_sync()));
+        let reach = key("reach", |s| s.reach, |s, v| s.reach = v);
+        fields.push(Rc::new(reach.persistent_key("info.reach")));
+        let amount = RpcArgMeta {
+            name: "amount".into(),
+            ty: TypeDesc::Named("Int"),
+        };
+        let charge = RpcMethodMeta::new("charge", vec![amount]);
+        fields.push_rpc(RpcMethod::new(
+            charge,
+            |s: &Rc<RefCell<State>>, sender, args| {
+                let amount = args[0].as_i64().unwrap_or_default() as i32;
+                s.borrow_mut().energy += if sender.is_server() { amount } else { -amount };
+            },
+        ));
+        fields
     }
 
-    #[test]
-    fn unwatched_chunks_are_skipped() {
-        let mut batch = SyncPacketBatch::new();
-        batch.defer_unwatched((3, 4));
-        assert!(batch.is_unwatched((3, 4)));
-
-        batch.offer(SyncPacket {
-            chunk: (3, 4),
-            payload: vec![9],
-        });
-        batch.offer(SyncPacket {
-            chunk: (0, 0),
-            payload: vec![8],
-        });
-
-        let built = batch.build();
-        assert_eq!(built.len(), 1);
-        assert_eq!(built[0].chunk, (0, 0));
-
-        batch.mark_watched((3, 4));
-        assert_eq!(batch.build().len(), 2, "now it is sent");
-    }
-
-    #[test]
-    fn build_splits_at_the_byte_limit() {
-        let mut batch = SyncPacketBatch::with_max_bytes(10);
-        for i in 0..5 {
-            batch.offer(SyncPacket {
-                chunk: (0, 0),
-                payload: vec![i; 4],
-            });
+    fn machine(state: State) -> Machine {
+        let state = Rc::new(RefCell::new(state));
+        let storage = FieldManagedStorage::new(fields().create_refs(&state));
+        Machine {
+            state,
+            storage: Rc::new(storage),
         }
+    }
 
-        let built = batch.build();
-        assert!(built.len() > 1, "4+4+4 exceeds 10, so it must split");
-        for packet in &built {
-            assert!(
-                packet.payload.len() <= 10,
-                "no packet may exceed the limit"
+    fn full() -> State {
+        State {
+            energy: 5,
+            owner: Some("me".into()),
+            reach: f32::INFINITY,
+            note: "custom".into(),
+        }
+    }
+
+    /// A holder that declares nothing.
+    fn empty() -> Machine {
+        Machine {
+            storage: Rc::new(FieldManagedStorage::new(FieldRefs::default())),
+            ..machine(State::default())
+        }
+    }
+
+    #[test]
+    fn a_sync_carries_what_changed_since_the_last() {
+        let (server, client) = (machine(State::default()), machine(State::default()));
+        assert_eq!(server.passively_sync(), None, "nothing changed yet");
+
+        server.state.borrow_mut().energy = 7;
+        let first = server.passively_sync().unwrap();
+        assert_eq!(first.changed.count(), 2, "nobody has the others");
+        assert_eq!(server.passively_sync(), None);
+
+        *server.state.borrow_mut() = full();
+        server.state.borrow_mut().energy = 7;
+        let update = server.passively_sync().unwrap();
+        assert_eq!(update.changed.iter_ones().collect::<Vec<_>>(), [1]);
+        let mut writer = Writer::new();
+        update.write(&mut writer);
+        let received = SyncUpdate::read(&mut Reader::new(writer.as_bytes())).unwrap();
+        assert_eq!(received, update);
+        let cut_short = &writer.as_bytes()[..writer.as_bytes().len() - 1];
+        assert_eq!(SyncUpdate::read(&mut Reader::new(cut_short)), None);
+        assert!(writer.as_bytes().len() <= update.size_bound());
+
+        assert!(client.handle_sync_packet(&received));
+        let state = client.state.borrow().clone();
+        assert_eq!((state.energy, state.owner), (0, Some("me".into())));
+        assert_eq!((state.note.as_str(), state.reach), ("custom", 0.0));
+    }
+
+    #[test]
+    fn a_forced_sync_carries_everything() {
+        let server = machine(full());
+        server.sync(true);
+        let update = server.sync(true).unwrap();
+        assert_eq!(update.changed.count(), 2);
+        assert!(!server.root_storage().has_dirty_sync_fields());
+    }
+
+    #[test]
+    fn a_broken_update_does_as_much_as_it_can() {
+        let update = machine(full()).sync(true).unwrap();
+        let client = machine(State::default());
+        let cut_short = SyncUpdate {
+            data: update.data[..2].to_vec(),
+            ..update.clone()
+        };
+        assert!(!client.handle_sync_packet(&cut_short));
+        assert_eq!(
+            (client.state.borrow().energy, &client.state.borrow().owner),
+            (5, &None)
+        );
+
+        let mut writer = Writer::new();
+        writer.write_value(&json!("no number"));
+        writer.write_value(&json!("me"));
+        let mistyped = SyncUpdate {
+            data: writer.into_bytes(),
+            ..update
+        };
+        assert!(!client.handle_sync_packet(&mistyped));
+        assert_eq!(client.state.borrow().energy, 5);
+        assert_eq!(client.state.borrow().owner.as_deref(), Some("me"));
+    }
+
+    #[test]
+    fn what_was_damaged_on_the_way_is_not_written() {
+        let client = machine(full());
+        for data in [
+            vec![3],
+            vec![9, 0],
+            vec![6, 200],
+            vec![5, 1, 2],
+            vec![7, 2, 0],
+        ] {
+            for changed in [0b01, 0b10] {
+                let update = SyncUpdate {
+                    changed: BitSet::from_bytes(&[changed]),
+                    data: data.clone(),
+                    extra: Map::new(),
+                };
+                assert!(!client.handle_sync_packet(&update), "{data:?}");
+                assert_eq!(*client.state.borrow(), full(), "{data:?}");
+            }
+        }
+        let no_values = json!({"managed": [5, {}]});
+        assert!(!client.deserialize_initial_data(no_values.as_object().unwrap()));
+        assert_eq!(*client.state.borrow(), full());
+    }
+
+    #[test]
+    fn a_new_client_gets_everything_that_is_synced() {
+        let sent = machine(full()).serialize_initial_data();
+        let expected = json!({"custom": {"note": "custom"}, "managed": [{"d": 5}, {"d": "me"}]});
+        assert_eq!(Value::Object(sent.clone()), expected);
+        let client = machine(State::default());
+        assert!(client.deserialize_initial_data(&sent));
+        let expected = State {
+            reach: 0.0,
+            ..full()
+        };
+        assert_eq!(*client.state.borrow(), expected);
+
+        let client = machine(State::default());
+        let other = json!({"managed": [{"d": 5}]});
+        assert!(!client.deserialize_initial_data(other.as_object().unwrap()));
+        assert_eq!(
+            *client.state.borrow(),
+            State::default(),
+            "of another version"
+        );
+    }
+
+    #[test]
+    fn a_save_comes_back() {
+        let mut saved = Map::new();
+        assert!(machine(full()).save_managed_persistent_data(&mut saved, false));
+        let managed = json!({
+            "energy": 5, "info": {"owner": "me", "reach": f64::MAX}, "custom": {"note": "custom"},
+        });
+        assert_eq!(saved.get("managed"), Some(&managed));
+        let loaded = machine(State::default());
+        assert!(loaded.load_managed_persistent_data(&saved));
+        assert_eq!(*loaded.state.borrow(), full());
+        assert!(loaded.detect_changes(), "whoever sees it has to be told");
+
+        // Whatever is missing or makes no sense stays.
+        let odd = json!({"managed": {"energy": "much", "info": {"owner": "you"}}});
+        assert!(!loaded.load_managed_persistent_data(odd.as_object().unwrap()));
+        let state = loaded.state.borrow().clone();
+        assert_eq!((state.energy, state.owner.as_deref()), (5, Some("you")));
+        assert_eq!(state.reach, f32::INFINITY);
+        assert!(loaded.load_managed_persistent_data(&Map::new()));
+    }
+
+    #[test]
+    fn a_dropped_item_keeps_only_what_is_for_it() {
+        let mut saved = Map::new();
+        machine(full()).save_managed_persistent_data(&mut saved, true);
+        let managed = json!({"info": {"owner": "me"}, "custom": {"note": "custom"}});
+        assert_eq!(saved.get("managed"), Some(&managed));
+    }
+
+    #[test]
+    fn an_empty_holder_has_nothing_to_say() {
+        let holder = empty();
+        assert!(!holder.detect_changes());
+        assert_eq!(holder.passively_sync(), None);
+        assert_eq!(holder.sync(true), Some(SyncUpdate::default()));
+        assert!(holder.serialize_initial_data().is_empty());
+        assert!(holder.deserialize_initial_data(&Map::new()));
+        assert!(holder.handle_sync_packet(&SyncUpdate::default()));
+        let mut saved = Map::new();
+        assert!(holder.save_managed_persistent_data(&mut saved, false));
+        assert!(saved.is_empty() && holder.load_managed_persistent_data(&saved));
+        let error = holder.encode_rpc(0, "charge", &[]).unwrap_err();
+        assert_eq!(error, RpcError::UnknownMethod("charge".into()));
+    }
+
+    #[test]
+    fn a_call_reaches_the_object_it_is_for() {
+        let (first, second) = (machine(State::default()), machine(State::default()));
+        let multi = MultiManagedStorage::new();
+        multi.attach(first.root_storage());
+        multi.attach(second.root_storage());
+        let both = Machine {
+            state: Rc::default(),
+            storage: Rc::new(multi),
+        };
+        let call = both.encode_rpc(1, "charge", &[json!(3)]).unwrap();
+        both.handle_rpc_packet(&RpcSender::Server, &call).unwrap();
+        assert_eq!(
+            (first.state.borrow().energy, second.state.borrow().energy),
+            (0, 3)
+        );
+
+        let unknown = both.encode_rpc(2, "charge", &[json!(3)]);
+        assert_eq!(unknown, Err(RpcError::UnknownObject(2)));
+        let count = both.encode_rpc(0, "charge", &[]);
+        assert_eq!(count, Err(RpcError::ArgumentCount { expected: 1 }));
+        for garbage in [&[][..], &[0], &[255; 40], &call[..call.len() - 1]] {
+            assert!(both.handle_rpc_packet(&RpcSender::Server, garbage).is_err());
+        }
+        assert_eq!(second.state.borrow().energy, 3);
+    }
+
+    fn sized(bytes: usize) -> SyncUpdate {
+        SyncUpdate {
+            data: vec![0; bytes],
+            ..SyncUpdate::default()
+        }
+    }
+
+    #[test]
+    fn a_packet_is_as_full_as_it_may_be() {
+        let packed = |sizes: &[usize], max| {
+            let updates = sizes.iter().enumerate().map(|(i, size)| (i, sized(*size)));
+            let packets = SyncPacketBatch::pack(updates.collect(), max);
+            let keys = |packet: &Vec<(usize, _)>| packet.iter().map(|p| p.0).collect();
+            packets.iter().map(keys).collect::<Vec<Vec<_>>>()
+        };
+        let two = 2 * sized(100).size_bound();
+        assert_eq!(packed(&[100; 5], two), [vec![0, 1], vec![2, 3], vec![4]]);
+        assert_eq!(
+            packed(&[100, 9000, 100], two),
+            [[0], [1], [2]],
+            "it is not dropped"
+        );
+        assert!(packed(&[], two).is_empty());
+    }
+
+    #[test]
+    fn a_change_waits_while_nobody_watches() {
+        let holder = machine(State::default());
+        let mut batch = SyncPacketBatch::new();
+        let chunk = (3, -4);
+        let sent = RefCell::new(Vec::new());
+        let period = |batch: &mut SyncPacketBatch<char>, energy, is_watched, force| {
+            holder.state.borrow_mut().energy = energy;
+            let is_offered = batch.sync(&holder, 'k', chunk, force);
+            batch.send(
+                |_| is_watched,
+                |chunk, packets| sent.borrow_mut().push((chunk, packets.concat().len())),
             );
-        }
-        // Nothing is lost.
-        assert_eq!(built.iter().map(|p| p.payload.len()).sum::<usize>(), 20);
-    }
-
-    #[test]
-    fn an_oversized_payload_is_sent_alone() {
-        let mut batch = SyncPacketBatch::with_max_bytes(4);
-        batch.offer(SyncPacket {
-            chunk: (0, 0),
-            payload: vec![0; 100],
-        });
-        batch.offer(SyncPacket {
-            chunk: (0, 0),
-            payload: vec![1],
-        });
-
-        let built = batch.build();
-        assert_eq!(built.len(), 2);
-        assert_eq!(built[0].payload.len(), 100, "the big one is not dropped");
-    }
-
-    #[test]
-    fn initial_data_uses_the_java_shape() {
-        let holder = Rc::new(RefCell::new(7i32));
-        let a = int_ref("count", &holder);
-        let synced: Vec<&dyn DynRefLike> = vec![a.as_ref()];
-
-        let data = managed_entries(&synced);
-        assert_eq!(data, json!([{ "d": 7 }]));
-    }
-
-    #[test]
-    fn managed_entries_round_trip() {
-        let holder_a = Rc::new(RefCell::new(1i32));
-        let holder_b = Rc::new(RefCell::new(2i32));
-        let a = int_ref("a", &holder_a);
-        let b = int_ref("b", &holder_b);
-
-        let entries = managed_entries(&[a.as_ref(), b.as_ref()]);
-        assert_eq!(entries, json!([{ "d": 1 }, { "d": 2 }]));
-
-        let applied = apply_managed_entries(
-            &mut [a, b],
-            &json!([{ "d": 10 }, { "d": 20 }]),
+            (is_offered, sent.take())
+        };
+        let once = vec![(chunk, 1)];
+        assert_eq!(period(&mut batch, 0, true, false), (false, vec![]));
+        assert_eq!(period(&mut batch, 1, true, false), (true, once.clone()));
+        assert_eq!(
+            period(&mut batch, 2, false, false),
+            (true, vec![]),
+            "found out too late"
         );
-
-        assert_eq!(applied, 2);
-        assert_eq!(*holder_a.borrow(), 10);
-        assert_eq!(*holder_b.borrow(), 20);
-    }
-
-    #[test]
-    fn sync_value_holder_owns_its_value() {
-        let holder = SyncValueHolder::new("speed", 1.0f64);
-        assert_eq!(holder.name(), "speed");
-        assert_eq!(holder.get(), 1.0);
-
-        holder.set(2.5);
-        assert_eq!(holder.get(), 2.5);
+        assert_eq!(period(&mut batch, 3, false, false), (false, vec![]));
         assert!(
-            holder.reference().is_sync_dirty(),
-            "writing through the ref dirties it"
+            holder.root_storage().has_dirty_sync_fields(),
+            "it is still marked"
         );
+        assert_eq!(period(&mut batch, 3, false, true), (true, vec![]), "forced");
+        assert_eq!(
+            period(&mut batch, 4, true, false),
+            (false, vec![]),
+            "somebody came"
+        );
+        assert_eq!(period(&mut batch, 4, true, false), (true, once));
     }
 
     #[test]
-    fn sync_value_holder_ref_writes_back_to_the_var() {
-        let holder = SyncValueHolder::new("label", String::from("a"));
-        holder.reference().set(String::from("b"));
-        assert_eq!(holder.get(), "b", "the ref and the var are the same storage");
+    fn a_value_can_be_its_own_holder() {
+        let speed = SyncValueHolder::new("speed", 1.0f64);
+        assert_eq!((speed.name(), speed.get()), ("speed", 1.0));
+        speed.set(2.5);
+        speed.reference().update();
+        assert!(speed.reference().is_sync_dirty());
+        assert!(!speed.reference().is_persisted_dirty());
+        assert!(speed.reference().write_initial_sync(&json!(4.0)));
+        assert_eq!(speed.get(), 4.0);
     }
 
     #[test]
-    fn a_non_array_entry_list_applies_nothing() {
-        let holder = Rc::new(RefCell::new(0i32));
-        let a = int_ref("a", &holder);
-        assert_eq!(apply_managed_entries(&mut [a], &json!({})), 0);
-        assert_eq!(*holder.borrow(), 0);
+    fn a_mark_function_of_ones_own_decides_what_is_sent() {
+        /// Only whether there is any.
+        struct Any;
+        impl MarkFn<i32> for Any {
+            fn obtain_mark(&self, value: &i32) -> Value {
+                json!(*value > 0)
+            }
+            fn are_different(&self, mark: &Value, value: &i32) -> bool {
+                *mark != json!(*value > 0)
+            }
+        }
+        let state = Rc::new(RefCell::new(State::default()));
+        let mut fields = FieldHolder::new("State");
+        let read = |s: &Rc<RefCell<State>>| s.borrow().energy;
+        let write = |s: &Rc<RefCell<State>>, v| s.borrow_mut().energy = v;
+        let energy = ManagedKey::new("energy", read, Some(write), Accessor::marked(Rc::new(Any)));
+        fields.push(Rc::new(energy.dest_sync()));
+        let storage = Rc::new(FieldManagedStorage::new(fields.create_refs(&state)));
+        let holder = Machine { state, storage };
+        let sent = [1, 2, 0].map(|energy| {
+            holder.state.borrow_mut().energy = energy;
+            holder.passively_sync().is_some()
+        });
+        assert_eq!(sent, [true, false, true]);
     }
 }

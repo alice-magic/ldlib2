@@ -37,7 +37,7 @@ use crate::nodegraph::types::{Constant, TypeHandle};
 use crate::nodegraph::variable::{GroupModel, VariableDeclarationModel};
 use crate::nodegraph::widget::{PlacematModel, StickyNoteModel};
 use crate::nodegraph::wire::{WireModel, WireReroutePointModel};
-use crate::syncdata::PersistedSerializable;
+use crate::syncdata::{PersistedSerializable, encode};
 
 /// A wire. `None` for a type means that nobody knows what the port was.
 #[derive(Serialize, Deserialize)]
@@ -159,6 +159,11 @@ impl PersistedSerializable for GraphModel {
         self.finish_loading();
         self.settle();
         self.was_loaded = true;
+    }
+
+    /// Undo is a load as well, and then the graph is not as it is in its file.
+    fn mark_dirty(&mut self) {
+        self.is_dirty = true;
     }
 }
 
@@ -649,9 +654,11 @@ pub(super) fn renew_uids(node: &mut NodeModel, blocks: &mut [NodeModel]) -> Hash
     renewed
 }
 
-/// Every struct here saves to an object; there is nothing in them that could fail to.
+/// Every struct here saves to an object; there is nothing in them that could fail to. A position may
+/// be infinite, which `serde_json` by itself would write as null, and an element without a position
+/// does not load.
 pub(super) fn to_value<T: Serialize>(item: &T) -> Value {
-    serde_json::to_value(item).unwrap_or_default()
+    encode(item)
 }
 
 fn to_object<T: Serialize>(item: &T) -> Map<String, Value> {

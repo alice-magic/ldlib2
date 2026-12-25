@@ -1,41 +1,44 @@
-//! `com.lowdragmc.lowdraglib2.syncdata.accessor` — how a field is read, written and compared.
+//! `com.lowdragmc.lowdraglib2.syncdata.accessor` and `AccessorRegistries` — how a field of some type is
+//! saved, synced and compared.
 //!
-//! Java's `IAccessor<TYPE>` is looked up by `Class<?>` in `AccessorRegistries`, a priority-ordered
-//! list of ~60 accessors inserted with `binarySearch` and memoised per class. Rust keeps the
-//! registry and the priority order; the lookup key becomes [`TypeDesc`], a declared description of
-//! the field's shape, because there is no `Class<?>` to hand over.
+//! In Java that is one class per type, looked up by `Class<?>`. Of what they differ in, this is what
+//! is left:
 //!
-//! `CustomDirectAccessor`'s builder — `.codec()`, `.streamCodec()`, `.codecMark()`, `.copyMark()`,
-//! `.customMark(fn, eq)` — collapses here. Codec and stream codec are the same thing in this crate
-//! (one value representation, [`serde_json::Value`]), and `copyMark` is [`LazyMark`], so what
-//! survives is the part that actually varies: the *policy* and the *equality*.
+//! | In Java an accessor decides | Here |
+//! |---|---|
+//! | the codec, and next to it a stream codec | `T`'s own `Serialize` and `Deserialize`. There is one format, and [`wire`](crate::syncdata::wire) writes it to a stream |
+//! | whether the field is null | `T` is an `Option` |
+//! | whether the instance in the field is kept (`isReadOnly`) | the key's `set` closure, which either replaces the value or writes into the one there is |
+//! | how to make an instance for a list that got longer (`TypeFabricator`) | serde makes them |
+//! | how a change is noticed | an [`Accessor`], which is a [`MarkFn`] or nothing |
+//!
+//! So these are gone: `IDirectAccessor`, `PrimitiveAccessor`, `EnumAccessor`, `RegistryAccessor` and
+//! `CustomDirectAccessor` with its builder, `IReadOnlyAccessor` and `INBTSerializableReadOnlyAccessor`,
+//! whose object is a key of its `to_value()`. `IManagedObjectAccessor` is not a way to encode a value
+//! but a field with fields, which is a [`ManagedObjectKey`](crate::syncdata::ManagedObjectKey).
+//!
+//! **A field that is read-only in Java is not one that is not synced.** Its instance stays, and what is
+//! *in* it is compared and sent like anything else. Every list and map is such a field.
+//!
+//! # The registry
+//!
+//! [`AccessorRegistries`] is for a field whose type is only known as a [`TypeDesc`], and for a mod to
+//! change how a type that is not its own is compared. It works on encoded values, since it cannot name
+//! the type. A container is compared part by part with the accessors of its parts, as
+//! `ArrayAccessor`, `CollectionAccessor` and `MapAccessor` do, and one with a part nothing is
+//! registered for is not registered either.
 
-use crate::syncdata::mark::MarkFn;
-use serde_json::Value;
+use crate::syncdata::mark::{EncodedMark, MarkFn};
+use crate::syncdata::value::encode;
+use serde::Serialize;
+use serde_json::{Map, Value};
 use std::any::TypeId;
 use std::rc::Rc;
 
-/// How a ref decides its value changed. This is the only difference between Java's
-/// `UniqueDirectRef`, `MutableDirectRef` and `ReadOnlyRef`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Policy {
-    /// Every write is a change. `UniqueDirectRef`, used when no mark function exists.
-    #[default]
-    Unique,
-    /// Compare against the last sent value through a [`MarkFn`]. `MutableDirectRef`.
-    Mutable,
-    /// Writes never dirty the field. `ReadOnlyRef` and `ReadOnlyManagedRef`.
-    ReadOnly,
-}
-
 /// A declared description of a field's type — the stand-in for `Class<?>`.
-///
-/// `AccessorRegistries.findByTypeOrNull` cascades through `GenericArrayType`, arrays, `Map` and
-/// `Collection`, looking for an accessor registered against the *element* type. [`lookup_chain`]
-/// is that cascade, as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeDesc {
-    /// A named type, e.g. `"ItemStack"` or `"Vec<ItemStack>"`.
+    /// A named type, e.g. `"ItemStack"`.
     Named(&'static str),
     /// `List<T>` / `Collection<T>`.
     List(Box<TypeDesc>),
@@ -43,7 +46,7 @@ pub enum TypeDesc {
     Set(Box<TypeDesc>),
     /// `T[]` and `GenericArrayType`.
     Array(Box<TypeDesc>),
-    /// `Map<K, V>` — the cascade follows the *value* type, as Java's does.
+    /// `Map<K, V>`.
     Map(Box<TypeDesc>, Box<TypeDesc>),
     /// `Optional<T>`.
     Optional(Box<TypeDesc>),
@@ -51,229 +54,236 @@ pub enum TypeDesc {
     Opaque(TypeId),
 }
 
-impl TypeDesc {
-    /// The type an accessor could be registered against instead of this one.
-    fn inner(&self) -> Option<TypeDesc> {
-        match self {
-            TypeDesc::List(t) | TypeDesc::Set(t) | TypeDesc::Array(t) | TypeDesc::Optional(t) => {
-                Some((**t).clone())
-            }
-            TypeDesc::Map(_, v) => Some((**v).clone()),
-            _ => None,
-        }
-    }
-
-    /// `self`, then every type the cascade would try — `findByTypeOrNull`'s walk, precomputed.
-    pub fn lookup_chain(&self) -> Vec<TypeDesc> {
-        let mut chain = vec![self.clone()];
-        let mut frontier = vec![self.clone()];
-        while let Some(next) = frontier.pop() {
-            if let Some(inner) = next.inner().filter(|i| !chain.contains(i)) {
-                chain.push(inner.clone());
-                frontier.push(inner);
-            }
-        }
-        chain
-    }
-}
-
-/// An erased accessor, for the registry.
-pub trait DynAccessor {
-    /// The type shape this accessor serves.
-    fn desc(&self) -> &TypeDesc;
-
-    /// Insertion priority. Higher wins, as in `AccessorRegistries.PRIORITY`.
-    fn priority(&self) -> i32;
-
-    /// [`Policy::Unique`] when there is no mark, [`Policy::Mutable`] otherwise.
-    fn policy(&self) -> Policy;
-
-    /// `obtainManagedMark`, on the erased value.
-    fn mark_of(&self, value: &Value) -> Value;
-
-    /// `areDifferent`, on the erased values.
-    fn differs(&self, before: &Value, after: &Value) -> bool;
-}
-
-/// `IAccessor<TYPE>` — the policy and the equality rule for one field shape.
+/// `IAccessor<TYPE>` — how a field of type `T` is compared. See [the module](self) for the rest of it.
 pub struct Accessor<T> {
-    policy: Policy,
     mark: Option<Rc<dyn MarkFn<T>>>,
 }
 
 impl<T> Accessor<T> {
-    /// `CustomDirectAccessor.create(...)` with no mark function — `UniqueDirectRef`.
+    /// `CustomDirectAccessor` without a mark function — the field changed when what it would be saved
+    /// as did.
     pub fn unique() -> Self {
-        Self {
-            policy: Policy::Unique,
-            mark: None,
-        }
+        Self { mark: None }
     }
 
-    /// With a mark function — `MutableDirectRef`.
-    pub fn mutable(mark: Rc<dyn MarkFn<T>>) -> Self {
-        Self {
-            policy: Policy::Mutable,
-            mark: Some(mark),
-        }
+    /// `codecMark`, `copyMark` and `customMark` — the field changed when `mark` says so.
+    pub fn marked(mark: Rc<dyn MarkFn<T>>) -> Self {
+        Self { mark: Some(mark) }
     }
 
-    /// `ReadOnlyRef` — writes never dirty.
-    pub fn read_only() -> Self {
-        Self {
-            policy: Policy::ReadOnly,
-            mark: None,
-        }
-    }
-
-    /// Start an [`AccessorBuilder`].
-    pub fn builder() -> AccessorBuilder<T> {
-        AccessorBuilder {
-            policy: Policy::Unique,
-            mark: None,
-        }
-    }
-
-    /// The policy.
-    pub fn policy(&self) -> Policy {
-        self.policy
-    }
-
-    /// The mark function, if any.
-    pub fn mark(&self) -> Option<&dyn MarkFn<T>> {
-        self.mark.as_ref().map(|m| m.as_ref())
-    }
-
-    /// The mark function by reference count, so a [`Ref`](crate::syncdata::Ref) can outlive this
-    /// accessor.
-    pub fn mark_rc(&self) -> Option<Rc<dyn MarkFn<T>>> {
-        self.mark.clone()
+    /// The mark function.
+    pub fn mark(&self) -> Rc<dyn MarkFn<T>>
+    where
+        T: Serialize + 'static,
+    {
+        let mark = self.mark.clone();
+        mark.unwrap_or_else(|| Rc::new(EncodedMark))
     }
 }
 
-impl<T: Clone + PartialEq> Accessor<T> {
-    /// Whether two values count as changed. `Unique` says always; `ReadOnly` says never.
-    pub fn differs(&self, before: &T, after: &T) -> bool {
-        match (&self.policy, &self.mark) {
-            (Policy::Unique, _) => true,
-            (Policy::ReadOnly, _) => false,
-            (_, Some(mark)) => mark.are_different(before, after),
-            (_, None) => before != after,
-        }
-    }
-}
-
-/// `CustomDirectAccessor`'s builder.
-pub struct AccessorBuilder<T> {
-    policy: Policy,
-    mark: Option<Rc<dyn MarkFn<T>>>,
-}
-
-impl<T> Default for AccessorBuilder<T> {
-    fn default() -> Self {
-        Self {
-            policy: Policy::Unique,
-            mark: None,
-        }
-    }
-}
-
-impl<T: Clone + PartialEq + 'static> AccessorBuilder<T> {
-    /// `.policy(...)`.
-    pub fn policy(mut self, policy: Policy) -> Self {
-        self.policy = policy;
-        self
-    }
-
-    /// `.codecMark(fn)` / `.copyMark(fn)` — supply the mark function.
-    pub fn mark(mut self, mark: Rc<dyn MarkFn<T>>) -> Self {
-        self.policy = Policy::Mutable;
-        self.mark = Some(mark);
-        self
-    }
-
-    /// `.customMark(obtain, eq)` — supply equality as a closure.
-    pub fn custom_mark(mut self, eq: impl Fn(&T, &T) -> bool + 'static) -> Self {
-        self.policy = Policy::Mutable;
-        self.mark = Some(Rc::new(crate::syncdata::mark::ClosureMark::new(eq)));
-        self
-    }
-
-    /// Build.
-    pub fn build(self) -> Accessor<T> {
-        Accessor {
-            policy: self.policy,
-            mark: self.mark,
-        }
-    }
-}
-
-/// A built-in accessor: equality comparison, [`Policy::Mutable`], registered for one named type.
-///
-/// Java ships ~60 of these across four priorities (`PrimitiveAccessor`, `EnumAccessor`,
-/// `RegistryAccessor`, `MapAccessor`, `CollectionAccessor`, `ArrayAccessor`, …). Most differ only
-/// in *which* codec they use, and this crate has one codec, so they collapse into one struct plus
-/// a name. The ones that genuinely differ — read-only, managed, array-like — are registered by the
-/// caller through [`AccessorRegistries::register`].
-struct Builtin {
-    desc: TypeDesc,
-}
-
-impl DynAccessor for Builtin {
-    fn desc(&self) -> &TypeDesc {
-        &self.desc
-    }
-
-    fn priority(&self) -> i32 {
-        DEFAULT_PRIORITY
-    }
-
-    fn policy(&self) -> Policy {
-        Policy::Mutable
-    }
-
+/// An accessor that does not know its type, and is given encoded values. By itself it compares those.
+pub trait DynAccessor {
+    /// `obtainManagedMark`. Never null for a value that is not: a null mark is that of a null.
     fn mark_of(&self, value: &Value) -> Value {
         value.clone()
     }
 
-    fn differs(&self, before: &Value, after: &Value) -> bool {
-        before != after
+    /// `areDifferent`, of a mark and a value.
+    fn differs(&self, mark: &Value, value: &Value) -> bool {
+        mark != value
     }
 }
 
-/// `AccessorRegistries.PRIORITY` — the default insertion priority.
+/// `PrimitiveAccessor` and all others that compare by equality.
+struct Plain;
+
+impl DynAccessor for Plain {}
+
+/// A value, or null, which no accessor is asked about.
+struct Nullable(Rc<dyn DynAccessor>);
+
+impl DynAccessor for Nullable {
+    fn mark_of(&self, value: &Value) -> Value {
+        if value.is_null() {
+            return Value::Null;
+        }
+        self.0.mark_of(value)
+    }
+
+    fn differs(&self, mark: &Value, value: &Value) -> bool {
+        if mark.is_null() || value.is_null() {
+            return mark.is_null() != value.is_null();
+        }
+        self.0.differs(mark, value)
+    }
+}
+
+/// `ArrayAccessor`, `CollectionAccessor` and `MapAccessor`. A map with text for keys is encoded as an
+/// object, and its keys have to be the same ones. Any other has to be given as a list of pairs, see
+/// [`field`](crate::syncdata::field).
+struct Parts {
+    key: Option<Nullable>,
+    part: Nullable,
+}
+
+impl Parts {
+    /// The accessor of the `i`th thing in one entry.
+    fn at(&self, i: usize) -> &Nullable {
+        self.key.as_ref().filter(|_| i == 0).unwrap_or(&self.part)
+    }
+
+    /// The things in one entry of a list: a key and a value, or the entry itself.
+    fn split<'a>(&self, entry: &'a Value) -> &'a [Value] {
+        match entry.as_array().filter(|_| self.key.is_some()) {
+            Some(pair) => pair,
+            None => std::slice::from_ref(entry),
+        }
+    }
+}
+
+impl DynAccessor for Parts {
+    fn mark_of(&self, value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mark = |(key, part): (&String, _)| (key.clone(), self.part.mark_of(part));
+                Value::Object(map.iter().map(mark).collect::<Map<_, _>>())
+            }
+            Value::Array(entries) => {
+                let mark = |entry| {
+                    let things = self.split(entry).iter().enumerate();
+                    Value::Array(things.map(|(i, thing)| self.at(i).mark_of(thing)).collect())
+                };
+                entries.iter().map(mark).collect()
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn differs(&self, mark: &Value, value: &Value) -> bool {
+        match (mark, value) {
+            (Value::Object(marks), Value::Object(map)) => {
+                let differs = |(key, part)| {
+                    let mark = marks.get(key);
+                    mark.is_none_or(|mark| self.part.differs(mark, part))
+                };
+                marks.len() != map.len() || map.iter().any(differs)
+            }
+            (Value::Array(marks), Value::Array(entries)) => {
+                let differs = |(marks, entry): (&Value, _)| {
+                    let (marks, things) = (marks.as_array(), self.split(entry));
+                    marks.is_none_or(|marks| {
+                        let pairs = marks.iter().zip(things).enumerate();
+                        marks.len() != things.len() || { pairs }
+                            .any(|(i, (mark, thing))| self.at(i).differs(mark, thing))
+                    })
+                };
+                marks.len() != entries.len() || marks.iter().zip(entries).any(differs)
+            }
+            _ => mark != value,
+        }
+    }
+}
+
+/// An accessor from the registry, for a field whose type is known after all.
+struct Erased(Rc<dyn DynAccessor>);
+
+impl<T: Serialize> MarkFn<T> for Erased {
+    fn obtain_mark(&self, value: &T) -> Value {
+        self.0.mark_of(&encode(value))
+    }
+
+    fn are_different(&self, mark: &Value, value: &T) -> bool {
+        self.0.differs(mark, &encode(value))
+    }
+}
+
+/// The priority `AccessorRegistries.PRIORITY` starts out with, for common types.
 pub const DEFAULT_PRIORITY: i32 = 1000;
 
-/// The leaf types [`AccessorRegistries::with_builtins`] registers.
+/// `AccessorRegistries.init()` — what [`AccessorRegistries::with_builtins`] registers, and at which
+/// priority. A type with two names in this crate has both.
 ///
-/// These are the names LDLib2's own fields use, taken from the `@Persisted` and `@DescSynced`
-/// census across the Java tree. A mod's own types are registered on top of this list.
-pub const BUILTIN_TYPES: &[&str] = &[
-    "Bool",
-    "Byte",
-    "Short",
-    "Integer",
-    "Int",
-    "Long",
-    "Float",
-    "Double",
-    "Character",
-    "String",
-    "Identifier",
-    "ResourceLocation",
-    "Component",
-    "Text",
-    "Uuid",
-    "ItemStack",
-    "FluidStack",
-    "BlockPos",
-    "Direction",
-    "Enum",
+/// `IManaged` at 1500 and `INBTSerializable` at 2000 are not types a value here can be of.
+pub const BUILTIN_TYPES: &[(i32, &[&str])] = &[
+    (
+        -1,
+        &[
+            "Int",
+            "Integer",
+            "Long",
+            "Float",
+            "Double",
+            "Bool",
+            "Byte",
+            "Short",
+            "Character",
+            "String",
+            "Enum",
+        ],
+    ),
+    (
+        100,
+        &[
+            "Block",
+            "Item",
+            "Fluid",
+            "EntityType",
+            "BlockEntityType",
+            "Uuid",
+            "BlockState",
+            "UIEvent",
+            "Position",
+            "Size",
+            "Pivot",
+            "LengthPercent",
+            "Translate2D",
+            "Range",
+            "HDRColor",
+            "ResourceLocation",
+            "Identifier",
+        ],
+    ),
+    (
+        DEFAULT_PRIORITY,
+        &[
+            "Number",
+            "Vec2",
+            "Vec3",
+            "Vec4",
+            "DVec2",
+            "DVec3",
+            "DVec4",
+            "IVec2",
+            "IVec3",
+            "Quat",
+            "Aabb",
+            "BlockPos",
+            "ChunkPos",
+            "Direction",
+            "FluidStack",
+            "ItemStack",
+            "IGuiTexture",
+            "IRenderer",
+            "RecipeHolder",
+            "Recipe",
+            "IResourcePath",
+            "UITemplate",
+            "Ingredient",
+            "FluidIngredient",
+            "SizedIngredient",
+            "SizedFluidIngredient",
+        ],
+    ),
+    (
+        2000,
+        &["Tag", "CompoundTag", "ListTag", "Component", "Text"],
+    ),
 ];
 
-/// `AccessorRegistries` — a priority-ordered registry of accessors, keyed by [`TypeDesc`].
+/// `AccessorRegistries` — which accessor is for which [`TypeDesc`].
 #[derive(Default)]
 pub struct AccessorRegistries {
+    /// The one to ask first is first.
     entries: Vec<Entry>,
 }
 
@@ -284,48 +294,62 @@ struct Entry {
 }
 
 impl AccessorRegistries {
-    /// An empty registry.
+    /// Without any accessor.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// `AccessorRegistries.init()` — the built-ins, registered at [`DEFAULT_PRIORITY`].
-    ///
-    /// Only leaf names are registered. [`TypeDesc::lookup_chain`] already cascades a `List<T>` or
-    /// `T[]` down to `T`, so registering `"ItemStack"` serves every container of them, which is
-    /// what Java's cascade does too.
+    /// `AccessorRegistries.init()` — with the [`BUILTIN_TYPES`].
     pub fn with_builtins() -> Self {
         let mut registries = Self::new();
-        for name in BUILTIN_TYPES {
-            registries.register(
-                TypeDesc::Named(name),
-                DEFAULT_PRIORITY,
-                Rc::new(Builtin {
-                    desc: TypeDesc::Named(name),
-                }),
-            );
+        for (priority, names) in BUILTIN_TYPES {
+            for name in *names {
+                registries.register(TypeDesc::Named(name), *priority, Rc::new(Plain));
+            }
         }
         registries
     }
 
-    /// `register(accessor, priority)`. Higher priority wins; ties keep insertion order.
+    /// `registerAccessor(accessor, priority)`. Lower priorities are asked first. Of two that are equal
+    /// it is the later one, which Java's binary search puts in front of the other.
     pub fn register(&mut self, desc: TypeDesc, priority: i32, accessor: Rc<dyn DynAccessor>) {
-        self.entries.push(Entry {
+        let index = self.entries.partition_point(|e| e.priority < priority);
+        let entry = Entry {
             desc,
             priority,
             accessor,
-        });
-        self.entries.sort_by_key(|e| std::cmp::Reverse(e.priority));
+        };
+        self.entries.insert(index, entry);
     }
 
-    /// `findByTypeOrNull` — exact match first, then the cascade.
-    pub fn find(&self, desc: &TypeDesc) -> Option<&dyn DynAccessor> {
-        for candidate in desc.lookup_chain() {
-            if let Some(entry) = self.entries.iter().find(|e| e.desc == candidate) {
-                return Some(entry.accessor.as_ref());
-            }
+    /// `findByTypeOrNull` — the accessor registered for `desc`, or for a container one made of those of
+    /// its parts. `None` when there is none, or one of the parts has none.
+    pub fn find(&self, desc: &TypeDesc) -> Option<Rc<dyn DynAccessor>> {
+        if let Some(entry) = self.entries.iter().find(|entry| entry.desc == *desc) {
+            return Some(Rc::clone(&entry.accessor));
         }
-        None
+        let find = |desc| self.find(desc).map(Nullable);
+        Some(match desc {
+            TypeDesc::Named(_) | TypeDesc::Opaque(_) => return None,
+            TypeDesc::Optional(inner) => Rc::new(find(inner)?),
+            TypeDesc::List(part) | TypeDesc::Set(part) | TypeDesc::Array(part) => Rc::new(Parts {
+                key: None,
+                part: find(part)?,
+            }),
+            TypeDesc::Map(key, value) => Rc::new(Parts {
+                key: Some(find(key)?),
+                part: find(value)?,
+            }),
+        })
+    }
+
+    /// `ManagedKey.getFieldAccessor` — [`find`](Self::find), for a [`ManagedKey`] of type `T`. Java
+    /// throws when nothing is registered, once the holder is made.
+    ///
+    /// [`ManagedKey`]: crate::syncdata::ManagedKey
+    pub fn accessor<T: Serialize>(&self, desc: &TypeDesc) -> Option<Accessor<T>> {
+        let found = self.find(desc)?;
+        Some(Accessor::marked(Rc::new(Erased(found))))
     }
 
     /// How many accessors are registered.
@@ -333,171 +357,158 @@ impl AccessorRegistries {
         self.entries.len()
     }
 
-    /// Whether the registry is empty.
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
-        self.entries.len() == 0
+        self.entries.is_empty()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syncdata::mark::LazyMark;
+    use serde_json::json;
+    use std::collections::BTreeMap;
 
-    struct FixedAccessor {
-        desc: TypeDesc,
-        priority: i32,
-    }
+    /// Compares stacks by their id, and does not care how many there are.
+    struct ById;
 
-    impl DynAccessor for FixedAccessor {
-        fn desc(&self) -> &TypeDesc {
-            &self.desc
-        }
-        fn priority(&self) -> i32 {
-            self.priority
-        }
-        fn policy(&self) -> Policy {
-            Policy::Mutable
-        }
+    impl DynAccessor for ById {
         fn mark_of(&self, value: &Value) -> Value {
-            value.clone()
+            value["id"].clone()
         }
-        fn differs(&self, before: &Value, after: &Value) -> bool {
-            before != after
+
+        fn differs(&self, mark: &Value, value: &Value) -> bool {
+            *mark != value["id"]
         }
     }
 
-    #[test]
-    fn unique_accessor_always_differs() {
-        let accessor: Accessor<i32> = Accessor::unique();
-        assert_eq!(accessor.policy(), Policy::Unique);
-        assert!(accessor.differs(&1, &1), "no mark means every write counts");
-        assert!(accessor.mark().is_none());
+    const STACK: TypeDesc = TypeDesc::Named("ItemStack");
+    const STRING: TypeDesc = TypeDesc::Named("String");
+
+    fn list(of: TypeDesc) -> TypeDesc {
+        TypeDesc::List(Box::new(of))
     }
 
-    #[test]
-    fn read_only_accessor_never_differs() {
-        let accessor: Accessor<i32> = Accessor::read_only();
-        assert_eq!(accessor.policy(), Policy::ReadOnly);
-        assert!(!accessor.differs(&1, &2));
+    fn map(key: TypeDesc, value: TypeDesc) -> TypeDesc {
+        TypeDesc::Map(Box::new(key), Box::new(value))
     }
 
-    #[test]
-    fn mutable_accessor_uses_the_mark() {
-        let accessor: Accessor<i32> =
-            Accessor::mutable(Rc::new(LazyMark) as Rc<dyn MarkFn<i32>>);
-        assert_eq!(accessor.policy(), Policy::Mutable);
-        assert!(!accessor.differs(&1, &1));
-        assert!(accessor.differs(&1, &2));
-    }
-
-    #[test]
-    fn builder_custom_mark_overrides_equality() {
-        let accessor: Accessor<i32> = Accessor::builder().custom_mark(|a, b| a == b).build();
-        assert_eq!(accessor.policy(), Policy::Mutable);
-        assert!(!accessor.differs(&3, &3));
-    }
-
-    #[test]
-    fn lookup_cascades_to_the_element_type() {
-        let mut registries = AccessorRegistries::new();
-        registries.register(
-            TypeDesc::Named("ItemStack"),
-            1000,
-            Rc::new(FixedAccessor {
-                desc: TypeDesc::Named("ItemStack"),
-                priority: 1000,
-            }),
-        );
-
-        // An exact hit.
-        assert!(registries.find(&TypeDesc::Named("ItemStack")).is_some());
-        // A list of them falls through to the element type.
-        assert!(registries
-            .find(&TypeDesc::List(Box::new(TypeDesc::Named("ItemStack"))))
-            .is_some());
-        // An array of them does too.
-        assert!(registries
-            .find(&TypeDesc::Array(Box::new(TypeDesc::Named("ItemStack"))))
-            .is_some());
-        // A map follows the value type, not the key.
-        assert!(registries
-            .find(&TypeDesc::Map(
-                Box::new(TypeDesc::Named("String")),
-                Box::new(TypeDesc::Named("ItemStack")),
-            ))
-            .is_some());
-        // Something unrelated finds nothing.
-        assert!(registries.find(&TypeDesc::Named("Fluid")).is_none());
-    }
-
-    #[test]
-    fn higher_priority_wins() {
-        let mut registries = AccessorRegistries::new();
-        for (name, priority) in [("low", 100), ("high", 2000)] {
-            registries.register(
-                TypeDesc::Named(name),
-                priority,
-                Rc::new(FixedAccessor {
-                    desc: TypeDesc::Named(name),
-                    priority,
-                }),
-            );
-        }
-        assert_eq!(registries.len(), 2);
-        assert!(!registries.is_empty());
-    }
-
-    #[test]
-    fn builtins_serve_the_leaf_types_and_cascade() {
-        let registries = AccessorRegistries::with_builtins();
-        assert!(!registries.is_empty());
-
-        assert!(
-            registries.find(&TypeDesc::Named("ItemStack")).is_some(),
-            "a registered leaf type resolves"
-        );
-        assert_eq!(
-            registries.find(&TypeDesc::Named("ItemStack")).unwrap().policy(),
-            Policy::Mutable
-        );
-
-        // The cascade serves containers of a registered type without registering them.
-        assert!(registries
-            .find(&TypeDesc::List(Box::new(TypeDesc::Named("ItemStack"))))
-            .is_some());
-        assert!(registries
-            .find(&TypeDesc::Map(
-                Box::new(TypeDesc::Named("String")),
-                Box::new(TypeDesc::Named("Int")),
-            ))
-            .is_some());
-
-        // An unregistered name still finds nothing.
-        assert!(registries.find(&TypeDesc::Named("MyModWidget")).is_none());
-    }
-
-    #[test]
-    fn a_caller_registration_beats_a_builtin() {
+    fn by_id() -> AccessorRegistries {
         let mut registries = AccessorRegistries::with_builtins();
-        registries.register(
-            TypeDesc::Named("ItemStack"),
-            2000,
-            Rc::new(FixedAccessor {
-                desc: TypeDesc::Named("ItemStack"),
-                priority: 2000,
-            }),
-        );
-        // Both are registered; the higher priority one answers first.
-        assert!(registries.find(&TypeDesc::Named("ItemStack")).is_some());
-        assert_eq!(registries.len(), BUILTIN_TYPES.len() + 1);
+        registries.register(STACK, DEFAULT_PRIORITY, Rc::new(ById));
+        registries
+    }
+
+    fn stack(id: &str, count: i32) -> Value {
+        json!({"id": id, "count": count})
+    }
+
+    /// Whether `after` counts as another value than `before`.
+    fn differs(desc: &TypeDesc, before: &Value, after: &Value) -> bool {
+        let accessor = by_id().find(desc).expect("it is registered");
+        let mark = accessor.mark_of(before);
+        assert!(!accessor.differs(&mark, before), "{before} is itself");
+        accessor.differs(&mark, after)
     }
 
     #[test]
-    fn lookup_chain_is_self_first_then_elements() {
-        let chain = TypeDesc::List(Box::new(TypeDesc::Named("X"))).lookup_chain();
-        assert_eq!(chain.len(), 2);
-        assert_eq!(chain[0], TypeDesc::List(Box::new(TypeDesc::Named("X"))));
-        assert_eq!(chain[1], TypeDesc::Named("X"));
+    fn without_a_mark_a_field_is_compared_by_what_is_saved() {
+        let mark = Accessor::<i32>::unique().mark();
+        let kept = mark.obtain_mark(&1);
+        assert!(!mark.are_different(&kept, &1));
+        assert!(mark.are_different(&kept, &2));
+    }
+
+    #[test]
+    fn the_lowest_priority_is_asked_first_and_then_the_latest() {
+        let is_by_id = |registries: &AccessorRegistries| {
+            let accessor = registries.find(&STACK).unwrap();
+            accessor.mark_of(&stack("a", 1)) == json!("a")
+        };
+        let mut registries = AccessorRegistries::with_builtins();
+        assert!(!is_by_id(&registries));
+        registries.register(STACK, 2000, Rc::new(ById));
+        assert!(
+            !is_by_id(&registries),
+            "2000 is for what nothing else takes"
+        );
+        registries.register(STACK, DEFAULT_PRIORITY, Rc::new(ById));
+        assert!(is_by_id(&registries), "or no mod could change a builtin");
+        registries.register(STACK, -1, Rc::new(Plain));
+        assert!(!is_by_id(&registries));
+    }
+
+    #[test]
+    fn a_container_is_compared_part_by_part() {
+        let two = json!([stack("a", 1), stack("b", 1)]);
+        for desc in [list(STACK), TypeDesc::Array(Box::new(STACK))] {
+            assert!(!differs(
+                &desc,
+                &two,
+                &json!([stack("a", 9), stack("b", 1)])
+            ));
+            assert!(differs(&desc, &two, &json!([stack("a", 1), stack("c", 1)])));
+            assert!(differs(&desc, &two, &json!([stack("a", 1)])), "shorter");
+            assert!(differs(&desc, &two, &json!([stack("a", 1), null])));
+        }
+        let nested = list(list(STACK));
+        assert!(!differs(
+            &nested,
+            &json!([two]),
+            &json!([[stack("a", 2), stack("b", 2)]])
+        ));
+        assert!(differs(&nested, &json!([two]), &json!([[stack("a", 2)]])));
+
+        let optional = TypeDesc::Optional(Box::new(STACK));
+        assert!(!differs(&optional, &json!(null), &json!(null)));
+        assert!(differs(&optional, &json!(null), &stack("a", 1)));
+        assert!(differs(&optional, &stack("a", 1), &json!(null)));
+    }
+
+    #[test]
+    fn a_map_is_compared_by_its_keys_and_values() {
+        let desc = map(STRING, STACK);
+        let before = json!({"x": stack("a", 1)});
+        assert!(!differs(&desc, &before, &json!({"x": stack("a", 2)})));
+        assert!(differs(&desc, &before, &json!({"x": stack("b", 1)})));
+        assert!(differs(&desc, &before, &json!({"y": stack("a", 1)})));
+        assert!(differs(&desc, &before, &json!({})));
+
+        // One whose keys are not text is a list of pairs.
+        let desc = map(STACK, STRING);
+        let before = json!([[stack("a", 1), "x"]]);
+        assert!(!differs(&desc, &before, &json!([[stack("a", 2), "x"]])));
+        assert!(differs(&desc, &before, &json!([[stack("b", 1), "x"]])));
+        assert!(differs(&desc, &before, &json!([[stack("a", 1), "y"]])));
+    }
+
+    #[test]
+    fn a_type_nothing_is_registered_for_has_no_accessor() {
+        let registries = AccessorRegistries::with_builtins();
+        let unknown = || TypeDesc::Named("MyModWidget");
+        for desc in [
+            unknown(),
+            list(unknown()),
+            list(list(unknown())),
+            map(STRING, unknown()),
+            map(unknown(), STRING),
+            TypeDesc::Optional(Box::new(unknown())),
+            TypeDesc::Opaque(TypeId::of::<u8>()),
+        ] {
+            assert!(registries.find(&desc).is_none(), "{desc:?}");
+            assert!(registries.accessor::<Value>(&desc).is_none(), "{desc:?}");
+        }
+        assert!(AccessorRegistries::new().find(&STACK).is_none());
+        assert!(AccessorRegistries::new().is_empty());
+    }
+
+    #[test]
+    fn a_registered_accessor_serves_a_field_of_a_known_type() {
+        let accessor = by_id().accessor::<BTreeMap<String, Value>>(&map(STRING, STACK));
+        let mark = accessor.unwrap().mark();
+        let of = |id, count| BTreeMap::from([("x".to_string(), stack(id, count))]);
+        let kept = mark.obtain_mark(&of("a", 1));
+        assert!(!mark.are_different(&kept, &of("a", 2)));
+        assert!(mark.are_different(&kept, &of("b", 1)));
     }
 }

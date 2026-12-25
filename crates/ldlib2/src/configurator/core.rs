@@ -38,8 +38,10 @@
 //!
 //! A [`RecordAction`] holds one state, the one the object was in when it was recorded, and both
 //! `execute` and `undo` go back to it. That is Java's behaviour and not a slip: a history stack steps
-//! back by executing the entry *before* the one it drops. That stack is `gui.ui.utils.HistoryStack`,
-//! which is not ported yet, so `IConfigurableHistory.record` returns the entry instead of pushing it.
+//! back by executing the entry *before* the one it drops. `IConfigurableHistory.record` returns the entry
+//! instead of pushing it, because the stack is the editor's: a
+//! [`HistoryStack`](crate::utils::history::HistoryStack) of states, see
+//! [`persisted`](crate::syncdata::persisted) for how those two go together.
 
 use std::any::{Any, type_name};
 use std::cell::RefCell;
@@ -53,7 +55,7 @@ use uuid::Uuid;
 
 use super::ui::CustomEditor;
 use crate::math::HDRColor;
-use crate::syncdata::PersistedSerializable;
+use crate::syncdata::{PersistedSerializable, encode};
 use crate::utils::data::CompoundTag;
 use crate::utils::search::ISearch;
 
@@ -146,7 +148,7 @@ impl RecordAction {
     pub fn of<T: Serialize + DeserializeOwned + 'static>(target: &Rc<RefCell<T>>) -> Self {
         Self::with(
             target,
-            |object| to_value(object).unwrap_or(Value::Null),
+            |object| encode(object),
             |object, snapshot| match from_value(snapshot.clone()) {
                 Ok(restored) => {
                     *object = restored;

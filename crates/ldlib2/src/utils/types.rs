@@ -19,7 +19,9 @@
 //! # What was dropped from `ReflectionUtils`
 //!
 //! - `getRawType` strips a `Type` down to the `Class<?>` its callers use as a lookup key. A
-//!   [`TypeDesc`] is that key already, and [`TypeDesc::lookup_chain`] is the walk to the element type.
+//!   [`TypeDesc`] is that key already, and
+//!   [`AccessorRegistries::find`](crate::syncdata::AccessorRegistries::find) is the walk to the element
+//!   type.
 //! - `findAnnotationClasses`, `findAnnotationStaticField` and `findAnnotationStaticMethod` scan every
 //!   mod jar for an annotation. There is nothing to scan: whoever has something to register passes
 //!   it to the registry. Their `onFinished` callback goes too, since the line after the registration

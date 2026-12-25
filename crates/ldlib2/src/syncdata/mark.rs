@@ -1,159 +1,163 @@
-//! `com.lowdragmc.lowdraglib2.syncdata.mark` — deciding whether a value changed.
+//! `IMarkFunction` and `com.lowdragmc.lowdraglib2.syncdata.mark` — deciding whether a value changed.
 //!
-//! Java asks a field's mark function three questions: what is this value's *mark* (a cheap
-//! stand-in for it), are two values different, and given an old and a new value what should the
-//! mark become. [`MarkFn`] is that triple.
+//! A field is not told when it changes. It is looked at, and compared to what it was the last time. A
+//! *mark* is what is kept of a value for that, and has to be a copy: a value that is shared changes
+//! in both places at once.
 //!
-//! # The deviation
+//! In Java a mark can be of any type, `IMarkFunction<TYPE, MARK>`, and refs keep it as an `Object`.
+//! Here it is a [`Value`], which can hold what each of Java's marks does:
 //!
-//! `IMarkFunction<TYPE, MARK>` lets the mark be a *different* type from the value — a
-//! `ContentVersionStrategy` marks an `IContentVersion` with a `Long`. Here the mark has the value's
-//! own type. Rust has no `Object` to erase into, and every mark target in this library either is
-//! cheap to clone or compares by [`ContentVersion`](crate::syncdata::ContentVersion), so marking
-//! with a clone costs the same and answers the same question. Recorded as a deviation because it
-//! is one.
+//! | Java | Here |
+//! |---|---|
+//! | `IMarkFunction.LAZY`, `copyMark`, `codecMark`, `SavedTagMark` | [`EncodedMark`]: the value as it is saved |
+//! | `ContentVersionStrategy` | [`ContentVersionMark`]: one number |
+//! | `customMark`, `IMarkFunction.Simple` | [`ClosureMark`] |
+//! | `ItemHandlerStrategy`, `FluidStorageStrategy` | [`EncodedMark`]. They are there to compare a stack without writing it to NBT; an [`ItemStack`](crate::utils::data::ItemStack) here is plain data |
 //!
-//! [`MarkStrategies`] is the priority registry that picks a strategy for a type. Java keys it by
-//! `Class<?>`; here it is keyed by [`std::any::TypeId`], which is the same idea with the runtime
-//! class replaced by the compile-time one.
+//! # The registry
+//!
+//! [`MarkStrategies`] has a mod say how a type that is not its own is compared. Java asks each strategy
+//! whether it takes the value's class, and asks again when the class changes, since a field can hold
+//! any subclass of its type. A Rust field holds its type and no other, so a strategy is registered for
+//! a type, and looking it up once is enough. `WithFallback` and `Marked`, which keep a mark together
+//! with the strategy that made it, are gone with that.
 
-use std::any::TypeId;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::any::{Any, TypeId};
 use std::rc::Rc;
-use serde_json::Value;
 
-/// `IMarkFunction<TYPE, MARK>`, with the mark collapsed to the value's own type.
-pub trait MarkFn<T: Clone> {
-    /// `obtainManagedMark` — a cheap stand-in for `value`.
-    fn obtain_mark(&self, value: &T) -> T;
+use crate::syncdata::content_version::ContentVersion;
+use crate::syncdata::value::encode;
 
-    /// `areDifferent`.
-    fn are_different(&self, before: &T, after: &T) -> bool;
+/// `IMarkFunction<TYPE, MARK>` — see [the module](self) for what a mark is.
+pub trait MarkFn<T: ?Sized> {
+    /// `obtainManagedMark` — what to keep of `value`.
+    fn obtain_mark(&self, value: &T) -> Value;
 
-    /// `updateMark`. Returns `None` exactly when [`are_different`](MarkFn::are_different) is
-    /// false, which is the contract Java's javadoc insists on.
-    fn update_mark(&self, before: &T, after: &T) -> Option<T> {
-        if self.are_different(before, after) {
-            Some(self.obtain_mark(after))
-        } else {
-            None
-        }
+    /// `areDifferent` — whether `value` is no longer the one `mark` was obtained from.
+    fn are_different(&self, mark: &Value, value: &T) -> bool;
+
+    /// `updateMark` — the new mark, or `None` when `value` did not change. Worth writing when both come
+    /// from the same work, and then has to agree with the two above.
+    fn update_mark(&self, mark: &Value, value: &T) -> Option<Value> {
+        self.are_different(mark, value)
+            .then(|| self.obtain_mark(value))
     }
 }
 
-/// `IMarkFunction.LAZY` — the identity default. A value is different when it is not equal.
+/// `CodecMark` — compares what would be saved. Notices anything that would make a difference, and is
+/// what a field without a mark function of its own gets.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct LazyMark;
+pub struct EncodedMark;
 
-impl<T: Clone + PartialEq> MarkFn<T> for LazyMark {
-    fn obtain_mark(&self, value: &T) -> T {
-        value.clone()
+impl<T: Serialize + ?Sized> MarkFn<T> for EncodedMark {
+    fn obtain_mark(&self, value: &T) -> Value {
+        encode(value)
     }
 
-    fn are_different(&self, before: &T, after: &T) -> bool {
-        before != after
+    fn are_different(&self, mark: &Value, value: &T) -> bool {
+        encode(value) != *mark
+    }
+
+    fn update_mark(&self, mark: &Value, value: &T) -> Option<Value> {
+        Some(encode(value)).filter(|new| new != mark)
     }
 }
 
-/// `ContentVersionStrategy` — compare by [`ContentVersion`] instead of by value.
-///
-/// This is the strategy the javadoc cares about: a handed-out object that others mutate must be
-/// noticed, and a version counter is the only way to notice it without comparing the whole thing.
+/// `ContentVersionStrategy` — compares by [`ContentVersion`], for a value that is large, and counts its
+/// changes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ContentVersionMark;
 
-impl<T: Clone + crate::syncdata::ContentVersion> MarkFn<T> for ContentVersionMark {
-    fn obtain_mark(&self, value: &T) -> T {
-        value.clone()
+impl<T: ContentVersion + ?Sized> MarkFn<T> for ContentVersionMark {
+    fn obtain_mark(&self, value: &T) -> Value {
+        json!(value.content_version())
     }
 
-    fn are_different(&self, before: &T, after: &T) -> bool {
-        before.content_version() != after.content_version()
-    }
-}
-
-/// An equality rule supplied as a closure.
-pub type EqFn<T> = Rc<dyn Fn(&T, &T) -> bool>;
-
-/// A mark function built from closures — `CustomDirectAccessor.customMark(fn, eq)`.
-pub struct ClosureMark<T> {
-    eq: EqFn<T>,
-}
-
-impl<T> ClosureMark<T> {
-    /// `eq` returns true when the two values are the *same*.
-    pub fn new(eq: impl Fn(&T, &T) -> bool + 'static) -> Self {
-        Self { eq: Rc::new(eq) }
+    fn are_different(&self, mark: &Value, value: &T) -> bool {
+        mark.as_i64() != Some(value.content_version())
     }
 }
 
-impl<T: Clone> MarkFn<T> for ClosureMark<T> {
-    fn obtain_mark(&self, value: &T) -> T {
-        value.clone()
-    }
+/// `IMarkFunction.Simple` — a mark function made of two closures.
+pub struct ClosureMark<M, E> {
+    mark: M,
+    is_same: E,
+}
 
-    fn are_different(&self, before: &T, after: &T) -> bool {
-        !(self.eq)(before, after)
+impl<M, E> ClosureMark<M, E> {
+    /// `customMark(managedMarkFunction, areEqualFunction)` — `is_same` compares a mark to a value.
+    pub fn new<T>(mark: M, is_same: E) -> Self
+    where
+        M: Fn(&T) -> Value,
+        E: Fn(&Value, &T) -> bool,
+    {
+        Self { mark, is_same }
     }
 }
 
-/// An erased mark strategy, for the registry.
-pub trait DynMark {
-    /// The strategy's name, used to tag marks produced by [`WithFallback`].
-    fn name(&self) -> &'static str;
+impl<T, M, E> MarkFn<T> for ClosureMark<M, E>
+where
+    M: Fn(&T) -> Value,
+    E: Fn(&Value, &T) -> bool,
+{
+    fn obtain_mark(&self, value: &T) -> Value {
+        (self.mark)(value)
+    }
 
-    /// `obtainManagedMark`, on the erased value.
-    fn obtain_mark(&self, value: &Value) -> Value;
-
-    /// `areDifferent`, on the erased values.
-    fn are_different(&self, before: &Value, after: &Value) -> bool;
+    fn are_different(&self, mark: &Value, value: &T) -> bool {
+        !(self.is_same)(mark, value)
+    }
 }
 
-/// `MarkStrategies` — a priority-ordered registry of mark strategies.
+/// `MarkStrategies` — which mark function a type is compared with.
 ///
-/// Java keeps one static instance and inserts by priority with `binarySearch`. Same order, same
-/// insertion; the registry is passed around explicitly rather than held in a static, because a
-/// static would need a lock and this library is single-threaded.
+/// A static in Java. It is a value here, as every registry in this crate is.
 #[derive(Default)]
 pub struct MarkStrategies {
+    /// The one to ask first is first.
     entries: Vec<Entry>,
 }
 
 struct Entry {
     owner: TypeId,
     priority: i32,
-    strategy: Rc<dyn DynMark>,
+    /// An `Rc<dyn MarkFn<T>>`, for the `T` that `owner` is.
+    strategy: Box<dyn Any>,
 }
 
 impl MarkStrategies {
-    /// An empty registry.
+    /// `ContentVersionStrategy`'s priority, for one that should come before all others.
+    pub const FIRST: i32 = -1;
+
+    /// Without any strategy.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// `register(strategy, priority)`. Higher priority wins; ties keep insertion order.
-    pub fn register(&mut self, owner: TypeId, priority: i32, strategy: Rc<dyn DynMark>) {
-        self.entries.push(Entry {
-            owner,
+    /// `register(strategy, priority)`. Lower priorities are asked first, and equal ones in the order
+    /// they were registered.
+    pub fn register<T: 'static>(&mut self, strategy: Rc<dyn MarkFn<T>>, priority: i32) {
+        let index = self.entries.partition_point(|e| e.priority <= priority);
+        let entry = Entry {
+            owner: TypeId::of::<T>(),
             priority,
-            strategy,
-        });
-        self.entries.sort_by_key(|e| std::cmp::Reverse(e.priority));
+            strategy: Box::new(strategy),
+        };
+        self.entries.insert(index, entry);
     }
 
-    /// `find(type)` — the highest-priority strategy registered for `owner`.
-    pub fn find(&self, owner: TypeId) -> Option<&dyn DynMark> {
-        self.entries
-            .iter()
-            .find(|e| e.owner == owner)
-            .map(|e| e.strategy.as_ref())
+    /// `find(type)` — the first strategy for `T`.
+    pub fn find<T: 'static>(&self) -> Option<Rc<dyn MarkFn<T>>> {
+        let owner = TypeId::of::<T>();
+        let entry = self.entries.iter().find(|entry| entry.owner == owner)?;
+        entry.strategy.downcast_ref::<Rc<dyn MarkFn<T>>>().cloned()
     }
 
-    /// `orElse(fallback)` — fall back to `fallback` when nothing is registered.
-    pub fn or_else(self, fallback: Rc<dyn DynMark>) -> WithFallback {
-        WithFallback {
-            registry: self,
-            fallback,
-        }
+    /// `orElse(fallback)` — the first strategy for `T`, or `fallback`.
+    pub fn or_else<T: 'static>(&self, fallback: Rc<dyn MarkFn<T>>) -> Rc<dyn MarkFn<T>> {
+        self.find().unwrap_or(fallback)
     }
 
     /// How many strategies are registered.
@@ -161,146 +165,96 @@ impl MarkStrategies {
         self.entries.len()
     }
 
-    /// Whether the registry is empty.
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
 
-/// `MarkStrategies.WithFallback` — a registry plus the strategy to use when it has nothing.
-pub struct WithFallback {
-    registry: MarkStrategies,
-    fallback: Rc<dyn DynMark>,
-}
-
-impl WithFallback {
-    /// Look up `owner`, falling back when unregistered.
-    pub fn find(&self, owner: TypeId) -> &dyn DynMark {
-        self.registry
-            .find(owner)
-            .unwrap_or(self.fallback.as_ref())
-    }
-
-    /// `Marked(by, mark)` — the strategy that answered, and its mark.
-    pub fn marked(&self, owner: TypeId, value: &Value) -> Marked {
-        let strategy = self.find(owner);
-        Marked {
-            by: strategy.name().to_string(),
-            mark: strategy.obtain_mark(value),
-        }
-    }
-}
-
-/// `MarkStrategies.Marked` — a mark together with the strategy that produced it.
-#[derive(Debug, Clone)]
-pub struct Marked {
-    /// The strategy's name.
-    pub by: String,
-    /// The mark itself.
-    pub mark: Value,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use std::cell::{Cell, RefCell};
 
-    #[test]
-    fn lazy_mark_is_equality() {
-        assert!(!LazyMark.are_different(&1, &1));
-        assert!(LazyMark.are_different(&1, &2));
-        assert_eq!(LazyMark.obtain_mark(&"x"), "x");
-        assert!(LazyMark.update_mark(&1, &1).is_none());
-        assert_eq!(LazyMark.update_mark(&1, &2), Some(2));
+    /// Notices nothing but the sign.
+    fn sign() -> Rc<dyn MarkFn<i32>> {
+        Rc::new(ClosureMark::new(
+            |v: &i32| json!(v.signum()),
+            |mark: &Value, v: &i32| *mark == json!(v.signum()),
+        ))
     }
 
     #[test]
-    fn content_version_mark_ignores_equal_versions() {
-        #[derive(Clone)]
-        struct Versioned(i64);
-        impl crate::syncdata::ContentVersion for Versioned {
+    fn an_encoded_mark_is_what_would_be_saved() {
+        let mark: &dyn MarkFn<Vec<i32>> = &EncodedMark;
+        let kept = mark.obtain_mark(&vec![1, 2]);
+        assert_eq!(kept, json!([1, 2]));
+        assert!(!mark.are_different(&kept, &vec![1, 2]));
+        assert_eq!(mark.update_mark(&kept, &vec![1, 2]), None);
+        assert_eq!(mark.update_mark(&kept, &vec![1]), Some(json!([1])));
+    }
+
+    #[test]
+    fn a_shared_value_that_changes_in_place_is_noticed() {
+        struct Tank {
+            amount: Rc<RefCell<i32>>,
+            version: Cell<i64>,
+        }
+        impl ContentVersion for Tank {
             fn content_version(&self) -> i64 {
-                self.0
+                self.version.get()
             }
         }
+        let tank = Tank {
+            amount: Rc::default(),
+            version: Cell::new(1),
+        };
 
-        let a = Versioned(1);
-        let b = Versioned(1);
-        let c = Versioned(2);
-        assert!(!ContentVersionMark.are_different(&a, &b));
-        assert!(ContentVersionMark.are_different(&a, &c));
-    }
-
-    #[test]
-    fn closure_mark_uses_the_given_equality() {
-        // Only the id matters, so two values with the same id are "the same".
-        let mark = ClosureMark::new(|a: &i64, b: &i64| a == b);
-        assert!(!mark.are_different(&5, &5));
-        assert!(mark.are_different(&5, &6));
-    }
-
-    #[test]
-    fn higher_priority_wins() {
-        struct Low;
-        impl DynMark for Low {
-            fn name(&self) -> &'static str {
-                "low"
-            }
-            fn obtain_mark(&self, value: &Value) -> Value {
-                value.clone()
-            }
-            fn are_different(&self, a: &Value, b: &Value) -> bool {
-                a != b
-            }
-        }
-        struct High;
-        impl DynMark for High {
-            fn name(&self) -> &'static str {
-                "high"
-            }
-            fn obtain_mark(&self, value: &Value) -> Value {
-                value.clone()
-            }
-            fn are_different(&self, _a: &Value, _b: &Value) -> bool {
-                false
-            }
-        }
-
-        let owner = TypeId::of::<i32>();
-        let mut strategies = MarkStrategies::new();
-        strategies.register(owner, 1000, Rc::new(High));
-        strategies.register(owner, -1, Rc::new(Low));
-        assert_eq!(strategies.find(owner).unwrap().name(), "high");
-
-        let with_fallback = strategies.or_else(Rc::new(Low));
-        assert_eq!(with_fallback.find(owner).name(), "high");
+        // A copy of the handle would show the change as well, and look the same as ever.
+        let by_content: &dyn MarkFn<RefCell<i32>> = &EncodedMark;
+        let content = by_content.obtain_mark(&tank.amount);
+        let version = ContentVersionMark.obtain_mark(&tank);
+        assert!(!ContentVersionMark.are_different(&version, &tank));
+        *tank.amount.borrow_mut() = 5;
+        tank.version.set(2);
+        assert!(by_content.are_different(&content, &tank.amount));
         assert_eq!(
-            with_fallback.marked(owner, &json!(7)).by,
-            "high",
-            "orElse must report the strategy that answered"
+            ContentVersionMark.update_mark(&version, &tank),
+            Some(json!(2))
         );
     }
 
     #[test]
-    fn or_else_falls_back_when_unregistered() {
-        struct Only;
-        impl DynMark for Only {
-            fn name(&self) -> &'static str {
-                "only"
-            }
-            fn obtain_mark(&self, value: &Value) -> Value {
-                value.clone()
-            }
-            fn are_different(&self, a: &Value, b: &Value) -> bool {
-                a != b
-            }
-        }
+    fn a_closure_mark_compares_as_it_is_told() {
+        let kept = sign().obtain_mark(&5);
+        assert!(!sign().are_different(&kept, &900));
+        assert!(sign().are_different(&kept, &-1));
+    }
 
-        let with_fallback = MarkStrategies::new().or_else(Rc::new(Only));
-        assert_eq!(with_fallback.find(TypeId::of::<u8>()).name(), "only");
+    #[test]
+    fn the_lowest_priority_is_asked_first() {
+        let mut strategies = MarkStrategies::new();
+        assert!(strategies.is_empty() && strategies.find::<i32>().is_none());
+        strategies.register::<i32>(Rc::new(EncodedMark), 1000);
+        strategies.register(sign(), 1000);
+        let marks = |strategies: &MarkStrategies| strategies.find().map(|s| s.obtain_mark(&7_i32));
+        assert_eq!(marks(&strategies), Some(json!(7)), "the older of two");
+        strategies.register(sign(), MarkStrategies::FIRST);
+        assert_eq!(marks(&strategies), Some(json!(1)));
+        assert_eq!(strategies.len(), 3);
+    }
+
+    #[test]
+    fn a_type_nothing_is_registered_for_gets_the_fallback() {
+        let mut strategies = MarkStrategies::new();
+        strategies.register(sign(), 1000);
         assert_eq!(
-            with_fallback.marked(TypeId::of::<u8>(), &json!("v")).mark,
-            json!("v")
+            strategies.or_else(Rc::new(EncodedMark)).obtain_mark(&7_i32),
+            json!(1)
+        );
+        assert_eq!(
+            strategies.or_else(Rc::new(EncodedMark)).obtain_mark(&7_i64),
+            json!(7)
         );
     }
 }

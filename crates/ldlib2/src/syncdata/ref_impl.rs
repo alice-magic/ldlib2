@@ -1,571 +1,810 @@
-//! `com.lowdragmc.lowdraglib2.syncdata.ref` — a reference to one managed field, carrying its
-//! dirtiness.
+//! `com.lowdragmc.lowdraglib2.syncdata.ref` — one field of one object, and whether it still has to be
+//! synced or saved.
 //!
-//! Java has eight ref classes: `Ref` (abstract), `DirectRef`, `UniqueDirectRef`, `MutableDirectRef`,
-//! `ReadOnlyRef`, `ReadOnlyManagedRef`, `IManagedReadOnlyRef`, `DirectArrayRef`, `ReadOnlyArrayRef`.
-//! They differ in exactly two things — whether writes dirty the field, and how a change is detected
-//! — so [`Ref<T>`] holds a [`Policy`] and an optional [`MarkFn`] instead, and
-//! [`DynRef`](crate::syncdata::DynRef) is the object-safe face [`storage`](crate::syncdata::storage)
-//! collects.
+//! A [`Ref`] is Java's `IRef` and `Ref`: the marks, who is told about them, and when a change counts.
+//! *What* it refers to is a [`Content`], and there are two:
 //!
-//! # Held-back changes
+//! | Java | Here |
+//! |---|---|
+//! | `DirectRef` `UniqueDirectRef` `MutableDirectRef` `ReadOnlyRef` | [`FieldContent`], a value and the [`MarkFn`] that notices it changing. They are apart in Java for how that is done, and for whether the instance is replaced; neither is up to the ref here, see [`accessor`](crate::syncdata::accessor) |
+//! | `IArrayRef` `DirectArrayRef` `ReadOnlyArrayRef` | [`FieldContent`]. Java has a ref per element and, when one of them is dirty, marks the array, which is sent and saved whole |
+//! | `IManagedReadOnlyRef` | [`ObjectContent`], an object with refs of its own |
+//! | `ReadOnlyManagedRef` | either, in a [`Ref`] that has a [`ReadOnlyManaged`](crate::syncdata::ReadOnlyManaged) |
 //!
-//! `@ConditionalSynced` fields are held back while a predicate is true. A write made then is not
-//! lost: `held_back_change` remembers it and [`Ref::update_sync`] sends it once the predicate lets
-//! go. Lazy fields ignore the predicate entirely, which is why every check here is guarded by
-//! `!self.lazy`.
+//! # When a change counts
+//!
+//! Nothing tells a ref that its field changed. [`Ref::update`] looks, and is called for every field
+//! that is not `@LazyManaged` whenever its holder syncs. A lazy one is only dirty when
+//! [`mark_as_dirty`](Ref::mark_as_dirty) says so.
+//!
+//! `@ConditionalSynced` names a method that says whether to sync. While it says no, a change is saved
+//! all the same but held back from the sync. It goes out once the method says yes. Marking a lazy
+//! field does not ask it.
+//!
+//! # Forms
+//!
+//! What a ref reads comes in three: for the save, for a client that sees the holder for the first time,
+//! and for one that has it and needs what changed. For a value the three are the same. An object saves
+//! by name, syncs by position, and streams only what is dirty in it.
+//!
+//! Java's `writeRaw` is not here. Whoever has the type to call it with has the field as well.
 
-use crate::syncdata::accessor::Policy;
+use crate::syncdata::accessor::Accessor;
+use crate::syncdata::bitset::BitSet;
+use crate::syncdata::field::KeyFlags;
 use crate::syncdata::mark::MarkFn;
-use serde::de::DeserializeOwned;
+use crate::syncdata::storage::{ManagedStorage, apply_changes};
+use crate::syncdata::value::encode;
+use crate::syncdata::var::{ManagedVar, Var};
+use crate::syncdata::wire::{Reader, Writer};
+use crate::utils::codecs::is_empty_or_string_null;
 use serde::Serialize;
-use serde_json::Value;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// Read a field out of the holder a ref is bound to.
-pub type GetFn<T> = Rc<dyn Fn() -> T>;
+/// `BooleanConsumer`, for `setOnSyncListener` and `setOnPersistedListener`: the ref was marked, or its
+/// mark was cleared. In Java the ref is caught by the lambda.
+pub type MarkListener = Rc<dyn Fn(&Ref, bool)>;
 
-/// Write a field back into the holder a ref is bound to.
-pub type SetFn<T> = Rc<dyn Fn(T)>;
+/// What a [`Ref`] refers to. See [the module](self).
+pub trait Content {
+    /// The body of `updateSync` — whether it changed since the last time this was called.
+    fn has_changed(&self, flags: KeyFlags) -> bool;
 
-/// `@ConditionalSynced`'s predicate.
-pub type CondFn = Rc<dyn Fn() -> bool>;
+    /// Takes what is there as what was there the last time. Called when the object was replaced.
+    fn settle(&self);
 
-/// `Ref.setOnSyncListener`, erased to the field name and value.
-pub type SyncListener<T> = Rc<dyn Fn(&T)>;
+    /// `readPersisted`.
+    fn read_persisted(&self) -> Value;
 
-/// `IRef<TYPE>` — one managed field, bound to one holder.
-pub struct Ref<T> {
-    name: String,
-    read: GetFn<T>,
-    write: SetFn<T>,
-    policy: Policy,
-    mark: Option<Rc<dyn MarkFn<T>>>,
-    /// `@ReadOnlyManaged`'s serialize uid. When present it, not the mark, decides change.
-    version: Option<Rc<dyn Fn() -> u64>>,
-    last_uid: RefCell<Option<u64>>,
-    /// What the mark function last produced, i.e. what was last sent.
-    last_sent: RefCell<Option<T>>,
-    lazy: bool,
-    conditional: Option<CondFn>,
-    sync_dirty: Cell<bool>,
-    persisted_dirty: Cell<bool>,
-    held_back_change: RefCell<Option<T>>,
-    sync_listeners: RefCell<Vec<SyncListener<T>>>,
-    persist_listeners: RefCell<Vec<SyncListener<T>>>,
+    /// `writePersisted`. False when `payload` is not something it can hold, and then it is as it was.
+    fn write_persisted(&self, payload: &Value) -> bool;
+
+    /// `readInitialSync`.
+    fn read_initial_sync(&self) -> Value {
+        self.read_persisted()
+    }
+
+    /// `writeInitialSync`. False as for [`write_persisted`](Self::write_persisted).
+    fn write_initial_sync(&self, payload: &Value) -> bool {
+        self.write_persisted(payload)
+    }
+
+    /// `readSyncToStream`.
+    fn read_sync_to_stream(&self, writer: &mut Writer) {
+        writer.write_value(&self.read_initial_sync());
+    }
+
+    /// `writeSyncFromStream`. False as for [`write_persisted`](Self::write_persisted), and also when the
+    /// reader [failed](Reader::has_failed).
+    fn write_sync_from_stream(&self, reader: &mut Reader<'_>) -> bool {
+        let payload = reader.read_value();
+        !reader.has_failed() && self.write_initial_sync(&payload)
+    }
+
+    /// Clears the marks of whatever is in it.
+    fn clear_sync_dirty(&self) {}
+
+    /// Clears the marks of whatever is in it.
+    fn clear_persisted_dirty(&self) {}
 }
 
-impl<T: Clone> Ref<T> {
-    /// Build a ref. `read` and `write` capture the holder; `write` is a no-op for a read-only
-    /// field, which is how `ReadOnlyRef.setValue` behaves without throwing.
-    pub fn new(
-        name: impl Into<String>,
-        read: impl Fn() -> T + 'static,
-        write: impl Fn(T) + 'static,
-        policy: Policy,
-        mark: Option<Rc<dyn MarkFn<T>>>,
-    ) -> Self {
+/// A field with a value in it.
+pub struct FieldContent<T> {
+    var: Var<T>,
+    mark: Rc<dyn MarkFn<T>>,
+    /// `oldValue` and `oldValueMark`.
+    old: RefCell<Value>,
+}
+
+impl<T: Serialize + DeserializeOwned + 'static> FieldContent<T> {
+    /// `accessor.createRef`. The value there is now is not a change.
+    pub fn new(var: Var<T>, accessor: &Accessor<T>) -> Self {
+        let mark = accessor.mark();
+        let old = RefCell::new(mark.obtain_mark(&var.get()));
+        Self { var, mark, old }
+    }
+}
+
+impl<T: Serialize + DeserializeOwned + 'static> Content for FieldContent<T> {
+    fn has_changed(&self, _: KeyFlags) -> bool {
+        let value = self.var.get();
+        let new = self.mark.update_mark(&self.old.borrow(), &value);
+        new.map(|new| self.old.replace(new)).is_some()
+    }
+
+    fn settle(&self) {
+        self.old.replace(self.mark.obtain_mark(&self.var.get()));
+    }
+
+    fn read_persisted(&self) -> Value {
+        encode(&self.var.get())
+    }
+
+    fn write_persisted(&self, payload: &Value) -> bool {
+        let is_null = is_empty_or_string_null(payload);
+        let payload = if is_null { &Value::Null } else { payload };
+        T::deserialize(payload).is_ok_and(|value| self.var.set(value))
+    }
+}
+
+/// A field with an object in it that has managed fields itself. `getManaged().getSyncStorage()` is
+/// asked for each time, since the object can be another one. There is none while the field is null.
+pub struct ObjectContent {
+    storage: Box<dyn Fn() -> Option<Rc<dyn ManagedStorage>>>,
+    /// `seenSyncMarks`.
+    seen: Cell<Option<u64>>,
+}
+
+impl ObjectContent {
+    /// The object whose storage this returns.
+    pub fn new(storage: impl Fn() -> Option<Rc<dyn ManagedStorage>> + 'static) -> Self {
         Self {
-            name: name.into(),
-            read: Rc::new(read),
-            write: Rc::new(write),
-            policy,
-            mark,
-            version: None,
-            last_uid: RefCell::new(None),
-            last_sent: RefCell::new(None),
-            lazy: false,
-            conditional: None,
-            sync_dirty: Cell::new(false),
-            persisted_dirty: Cell::new(false),
-            held_back_change: RefCell::new(None),
-            sync_listeners: RefCell::new(Vec::new()),
-            persist_listeners: RefCell::new(Vec::new()),
+            storage: Box::new(storage),
+            seen: Cell::new(None),
         }
     }
 
-    /// `@LazyManaged` — this field ignores the conditional predicate.
-    pub fn with_lazy(mut self) -> Self {
-        self.lazy = true;
+    fn fields(&self, of: impl Fn(&dyn ManagedStorage) -> Vec<Rc<Ref>>) -> Vec<Rc<Ref>> {
+        (self.storage)().map_or_else(Vec::new, |storage| of(&*storage))
+    }
+}
+
+impl Content for ObjectContent {
+    fn has_changed(&self, flags: KeyFlags) -> bool {
+        let Some(storage) = (self.storage)() else {
+            return false;
+        };
+        for field in storage.non_lazy_fields() {
+            field.update();
+        }
+        let mut has_changed = false;
+        if storage.has_dirty_sync_fields() {
+            if flags.dest_sync {
+                // What is dirty can wait for a long time while nobody watches. That is not news.
+                let marks = storage.sync_mark_count();
+                has_changed = self.seen.replace(marks) != marks || marks.is_none();
+            } else {
+                self.clear_sync_dirty();
+            }
+        }
+        if storage.has_dirty_persisted_fields() {
+            if flags.persisted {
+                has_changed = true;
+            } else {
+                self.clear_persisted_dirty();
+            }
+        }
+        has_changed
+    }
+
+    fn settle(&self) {
+        // The marks of another object are not to be compared to those of the one before.
+        self.seen.set(None);
+    }
+
+    fn read_persisted(&self) -> Value {
+        let Some(storage) = (self.storage)() else {
+            return Value::Null;
+        };
+        let fields = storage.persisted_fields();
+        let saved = fields
+            .iter()
+            .map(|f| (f.persisted_key(), f.read_persisted()));
+        Value::Object(saved.collect::<Map<_, _>>())
+    }
+
+    fn write_persisted(&self, payload: &Value) -> bool {
+        let (Some(storage), Some(saved)) = ((self.storage)(), payload.as_object()) else {
+            return false;
+        };
+        let mut is_read = true;
+        for field in storage.persisted_fields() {
+            if let Some(payload) = saved.get(&field.persisted_key()) {
+                is_read &= field.write_persisted(payload);
+            }
+        }
+        is_read
+    }
+
+    fn read_initial_sync(&self) -> Value {
+        match (self.storage)() {
+            Some(storage) => {
+                let fields = storage.sync_fields();
+                fields
+                    .iter()
+                    .map(|field| field.read_initial_sync())
+                    .collect()
+            }
+            None => Value::Null,
+        }
+    }
+
+    fn write_initial_sync(&self, payload: &Value) -> bool {
+        let fields = self.fields(|storage| storage.sync_fields());
+        let Some(payloads) = payload.as_array().filter(|p| p.len() == fields.len()) else {
+            return false;
+        };
+        let pairs = fields.iter().zip(payloads);
+        pairs.fold(true, |is_read, (field, payload)| {
+            field.write_initial_sync(payload) && is_read
+        })
+    }
+
+    fn read_sync_to_stream(&self, writer: &mut Writer) {
+        let fields = self.fields(|storage| storage.sync_fields());
+        let mut changed = BitSet::new();
+        for (i, field) in fields.iter().enumerate() {
+            if field.is_sync_dirty() {
+                changed.set(i);
+            }
+        }
+        writer.write_bytes(&changed.to_bytes());
+        for i in changed.iter_ones() {
+            fields[i].read_sync_to_stream(writer);
+        }
+    }
+
+    fn write_sync_from_stream(&self, reader: &mut Reader<'_>) -> bool {
+        let changed = BitSet::from_bytes(&reader.read_bytes());
+        if reader.has_failed() {
+            return false;
+        }
+        match (self.storage)() {
+            Some(storage) => apply_changes(&*storage, &changed, reader),
+            None if changed.is_empty() => true,
+            None => {
+                // Only its fields could tell where it ends, so nothing after it can be read either.
+                reader.fail();
+                false
+            }
+        }
+    }
+
+    fn clear_sync_dirty(&self) {
+        let fields = self.fields(|storage| storage.sync_fields());
+        fields.iter().for_each(|field| field.clear_sync_dirty());
+    }
+
+    fn clear_persisted_dirty(&self) {
+        let fields = self.fields(|storage| storage.persisted_fields());
+        fields
+            .iter()
+            .for_each(|field| field.clear_persisted_dirty());
+    }
+}
+
+/// `IRef<TYPE>` and `Ref<TYPE>` — see [the module](self).
+pub struct Ref {
+    name: String,
+    flags: KeyFlags,
+    persistent_key: Option<String>,
+    persisted_prefix: RefCell<Option<String>>,
+    content: Box<dyn Content>,
+    managed: Option<ManagedVar>,
+    /// `oldUid`.
+    old_uid: RefCell<Value>,
+    condition: Option<Box<dyn Fn() -> bool>>,
+    is_sync_dirty: Cell<bool>,
+    is_persisted_dirty: Cell<bool>,
+    /// `heldBackChange` — a change to sync once the condition allows it.
+    is_held_back: Cell<bool>,
+    on_sync: RefCell<Option<MarkListener>>,
+    on_persisted: RefCell<Option<MarkListener>>,
+}
+
+impl Ref {
+    /// A ref to `content`. Nothing is dirty.
+    pub fn new(name: impl Into<String>, flags: KeyFlags, content: impl Content + 'static) -> Self {
+        Self {
+            name: name.into(),
+            flags,
+            persistent_key: None,
+            persisted_prefix: RefCell::default(),
+            content: Box::new(content),
+            managed: None,
+            old_uid: RefCell::default(),
+            condition: None,
+            is_sync_dirty: Cell::default(),
+            is_persisted_dirty: Cell::default(),
+            is_held_back: Cell::default(),
+            on_sync: RefCell::default(),
+            on_persisted: RefCell::default(),
+        }
+    }
+
+    /// `ManagedKey.setPersistentKey`.
+    pub fn with_persistent_key(mut self, key: Option<String>) -> Self {
+        self.persistent_key = key;
         self
     }
 
-    /// `@ConditionalSynced` — hold writes back while `predicate` is true.
-    pub fn with_conditional(mut self, predicate: impl Fn() -> bool + 'static) -> Self {
-        self.conditional = Some(Rc::new(predicate));
+    /// `setConditionalSynced` — whether a change is to be synced now.
+    pub fn with_condition(mut self, should_sync: impl Fn() -> bool + 'static) -> Self {
+        self.condition = Some(Box::new(should_sync));
         self
     }
 
-    /// `@ReadOnlyManaged`'s serialize method, used as the change detector.
-    pub fn with_version(mut self, version: impl Fn() -> u64 + 'static) -> Self {
-        self.version = Some(Rc::new(version));
+    /// `ReadOnlyVar.of(var, managedVar)`.
+    pub(super) fn with_managed(mut self, managed: ManagedVar) -> Self {
+        self.old_uid = RefCell::new((managed.uid)());
+        self.managed = Some(managed);
         self
     }
 
-    /// `Ref.setOnSyncListener`.
-    pub fn on_sync(self, listener: impl Fn(&T) + 'static) -> Self {
-        self.sync_listeners.borrow_mut().push(Rc::new(listener));
-        self
-    }
-
-    /// `Ref.setOnPersistedListener`.
-    pub fn on_persist(self, listener: impl Fn(&T) + 'static) -> Self {
-        self.persist_listeners.borrow_mut().push(Rc::new(listener));
-        self
-    }
-
-    /// The field's name.
+    /// `getKey().getName()`.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The change-detection policy.
-    pub fn policy(&self) -> Policy {
-        self.policy
+    /// `getKey()`, as far as its annotations go.
+    pub fn flags(&self) -> KeyFlags {
+        self.flags
     }
 
-    /// Read the current value.
-    pub fn get(&self) -> T {
-        (self.read)()
+    /// `getPersistedKey` — what it is saved under. The key it was given, or else its name, and the
+    /// prefix and a dot before that.
+    pub fn persisted_key(&self) -> String {
+        let key = self.persistent_key.as_deref().filter(|key| !key.is_empty());
+        let key = key.unwrap_or(&self.name);
+        match self.persisted_prefix.borrow().as_deref() {
+            None | Some("") => key.to_owned(),
+            Some(prefix) => format!("{prefix}.{key}"),
+        }
     }
 
-    /// Write a new value, dirtying the field unless the policy is [`Policy::ReadOnly`].
-    pub fn set(&self, value: T) {
-        (self.write)(value);
-        if self.policy != Policy::ReadOnly {
+    /// `setPersistedPrefixName` — for a holder of several objects that have fields of the same name.
+    pub fn set_persisted_prefix(&self, prefix: Option<String>) {
+        self.persisted_prefix.replace(prefix);
+    }
+
+    /// `setOnSyncListener`.
+    pub fn set_on_sync_listener(&self, listener: Option<MarkListener>) {
+        self.on_sync.replace(listener);
+    }
+
+    /// `setOnPersistedListener`.
+    pub fn set_on_persisted_listener(&self, listener: Option<MarkListener>) {
+        self.on_persisted.replace(listener);
+    }
+
+    /// `isSyncDirty`.
+    pub fn is_sync_dirty(&self) -> bool {
+        self.is_sync_dirty.get()
+    }
+
+    /// `isPersistedDirty`.
+    pub fn is_persisted_dirty(&self) -> bool {
+        self.is_persisted_dirty.get()
+    }
+
+    /// `clearSyncDirty` — it was synced as it is now, and with it whatever was held back.
+    pub fn clear_sync_dirty(&self) {
+        self.content.clear_sync_dirty();
+        self.is_sync_dirty.set(false);
+        self.is_held_back.set(false);
+        if self.flags.dest_sync {
+            self.tell(&self.on_sync, false);
+        }
+    }
+
+    /// `clearPersistedDirty` — it was saved as it is now.
+    pub fn clear_persisted_dirty(&self) {
+        self.content.clear_persisted_dirty();
+        self.is_persisted_dirty.set(false);
+        if self.flags.persisted {
+            self.tell(&self.on_persisted, false);
+        }
+    }
+
+    /// Nobody has it yet, so all of it has to be synced and saved, whatever its condition says. Nobody is
+    /// told: this is `markAsDirty` in `getFieldRefs`, before there is a listener or a condition.
+    pub(super) fn mark_as_new(&self) {
+        self.is_sync_dirty.set(self.flags.dest_sync);
+        self.is_persisted_dirty.set(self.flags.persisted);
+    }
+
+    /// `markAsDirty` — it changed. Only the marks its flags ask for are set.
+    pub fn mark_as_dirty(&self) {
+        if self.flags.dest_sync {
+            if !self.flags.lazy && !self.should_sync() {
+                self.is_held_back.set(true);
+            } else {
+                self.mark_sync_dirty();
+            }
+        }
+        if self.flags.persisted {
+            self.is_persisted_dirty.set(true);
+            self.tell(&self.on_persisted, true);
+        }
+    }
+
+    fn mark_sync_dirty(&self) {
+        self.is_sync_dirty.set(true);
+        self.tell(&self.on_sync, true);
+    }
+
+    fn tell(&self, listener: &RefCell<Option<MarkListener>>, is_dirty: bool) {
+        // Not while it is borrowed: what it does with the ref is its business.
+        let listener = listener.borrow().clone();
+        if let Some(listener) = listener {
+            listener(self, is_dirty);
+        }
+    }
+
+    /// `!isHeldBack`.
+    fn should_sync(&self) -> bool {
+        self.condition
+            .as_ref()
+            .is_none_or(|should_sync| should_sync())
+    }
+
+    /// `update` — looks whether it changed, and marks it if so.
+    pub fn update(&self) {
+        let should_sync = self.should_sync();
+        if should_sync && self.is_held_back.replace(false) {
+            self.mark_sync_dirty();
+        }
+        // While it is held back it is not looked at but for saving it. The change is still there later.
+        if (should_sync || self.flags.persisted) && self.has_changed() {
             self.mark_as_dirty();
         }
     }
 
-    /// `IRef.isSyncDirty`.
-    pub fn is_sync_dirty(&self) -> bool {
-        self.sync_dirty.get()
-    }
-
-    /// `IRef.isPersistedDirty`.
-    pub fn is_persisted_dirty(&self) -> bool {
-        self.persisted_dirty.get()
-    }
-
-    /// `Ref.clearSyncDirty` — which also drops a held-back change, as Java's does.
-    pub fn clear_sync_dirty(&self) {
-        self.sync_dirty.set(false);
-        self.held_back_change.borrow_mut().take();
-    }
-
-    /// `Ref.clearPersistedDirty`.
-    pub fn clear_persisted_dirty(&self) {
-        self.persisted_dirty.set(false);
-    }
-
-    /// `IRef.isHeldBack` — whether `@ConditionalSynced` is currently holding this field.
-    pub fn is_held_back(&self) -> bool {
-        self.conditional.as_ref().is_some_and(|f| f())
-    }
-
-    /// `Ref.markAsDirty`. Routes to `heldBackChange` when the predicate holds the field back.
-    pub fn mark_as_dirty(&self) {
-        if !self.lazy && self.is_held_back() {
-            *self.held_back_change.borrow_mut() = Some((self.read)());
-            return;
+    /// `readOnlyManagedUpdate`, for a ref that is one.
+    fn has_changed(&self) -> bool {
+        let Some(managed) = &self.managed else {
+            return self.content.has_changed(self.flags);
+        };
+        let uid = (managed.uid)();
+        if *self.old_uid.borrow() != uid {
+            self.old_uid.replace(uid);
+            self.content.settle();
+            return true;
         }
-        self.update();
-    }
-
-    /// `Ref.update` — final in Java, and here too: it routes through the predicate before
-    /// [`update_sync`](Self::update_sync).
-    pub fn update(&self) {
-        if !self.lazy && self.is_held_back() {
-            *self.held_back_change.borrow_mut() = Some((self.read)());
-            return;
+        match &managed.is_dirty {
+            _ if uid.is_null() => false,
+            Some(is_dirty) => is_dirty(),
+            None => self.content.has_changed(self.flags),
         }
-        self.update_sync();
     }
 
-    /// `Ref.updateSync` — compare against what was last sent and fire the sync listeners.
-    fn update_sync(&self) {
-        let value = (self.read)();
+    /// `readPersisted`.
+    pub fn read_persisted(&self) -> Value {
+        self.read(|content| content.read_persisted())
+    }
 
-        // Flush anything remembered while the predicate held the field back.
-        if let Some(pending) = self.held_back_change.borrow_mut().take() {
-            *self.last_sent.borrow_mut() = Some(pending.clone());
-            self.sync_dirty.set(true);
-            self.persisted_dirty.set(true);
-            for listener in self.sync_listeners.borrow().iter() {
-                listener(&pending);
+    /// `writePersisted`. False when `payload`, or some of it, is not something the field can hold. That
+    /// part of it is as it was.
+    ///
+    /// This does not mark it. The next [`update`](Self::update) notices, as it does whatever else
+    /// writes to the field.
+    pub fn write_persisted(&self, payload: &Value) -> bool {
+        self.write(payload, |content, payload| content.write_persisted(payload))
+    }
+
+    /// `readInitialSync`.
+    pub fn read_initial_sync(&self) -> Value {
+        self.read(|content| content.read_initial_sync())
+    }
+
+    /// `writeInitialSync`. False as for [`write_persisted`](Self::write_persisted).
+    pub fn write_initial_sync(&self, payload: &Value) -> bool {
+        self.write(payload, |content, payload| {
+            content.write_initial_sync(payload)
+        })
+    }
+
+    /// `readRaw`, for whoever wants to know what a sync did to it: as it is synced, but without a uid
+    /// around it.
+    pub fn read_value(&self) -> Value {
+        let managed = self.managed.as_ref();
+        if managed.is_some_and(|managed| (managed.uid)().is_null()) {
+            return Value::Null;
+        }
+        self.content.read_initial_sync()
+    }
+
+    /// With the uid around it, if it has one.
+    fn read(&self, read: impl Fn(&dyn Content) -> Value) -> Value {
+        match self.managed.as_ref().map(|managed| (managed.uid)()) {
+            None => read(&*self.content),
+            Some(Value::Null) => Value::Null,
+            Some(uid) => json!({"uid": uid, "payload": read(&*self.content)}),
+        }
+    }
+
+    fn write(&self, payload: &Value, write: impl Fn(&dyn Content, &Value) -> bool) -> bool {
+        let Some(managed) = &self.managed else {
+            return write(&*self.content, payload);
+        };
+        if is_empty_or_string_null(payload) {
+            managed.ensure(&Value::Null);
+            return true;
+        }
+        let Some(uid) = payload.get("uid").filter(|uid| !uid.is_null()) else {
+            return false;
+        };
+        managed.ensure(uid);
+        write(
+            &*self.content,
+            payload.get("payload").unwrap_or(&Value::Null),
+        )
+    }
+
+    /// `readSyncToStream`.
+    pub fn read_sync_to_stream(&self, writer: &mut Writer) {
+        if let Some(managed) = &self.managed {
+            let uid = (managed.uid)();
+            writer.write_value(&uid);
+            if uid.is_null() {
+                return;
             }
-            for listener in self.persist_listeners.borrow().iter() {
-                listener(&pending);
+        }
+        self.content.read_sync_to_stream(writer);
+    }
+
+    /// `writeSyncFromStream`. False as for [`write_persisted`](Self::write_persisted).
+    pub fn write_sync_from_stream(&self, reader: &mut Reader<'_>) -> bool {
+        if let Some(managed) = &self.managed {
+            let uid = reader.read_value();
+            if reader.has_failed() {
+                return false;
             }
-            return;
+            managed.ensure(&uid);
+            if uid.is_null() {
+                return true;
+            }
         }
-
-        if !self.changed(&value) {
-            return;
-        }
-        *self.last_sent.borrow_mut() = Some(value.clone());
-
-        self.sync_dirty.set(true);
-        self.persisted_dirty.set(true);
-        for listener in self.sync_listeners.borrow().iter() {
-            listener(&value);
-        }
-        for listener in self.persist_listeners.borrow().iter() {
-            listener(&value);
-        }
-    }
-
-    /// Whether `value` differs from what was last sent.
-    fn changed(&self, value: &T) -> bool {
-        if let Some(version) = &self.version {
-            let uid = version();
-            let seen = *self.last_uid.borrow();
-            return match seen {
-                Some(previous) if previous == uid => false,
-                _ => {
-                    *self.last_uid.borrow_mut() = Some(uid);
-                    true
-                }
-            };
-        }
-        match &self.mark {
-            Some(mark) => match self.last_sent.borrow().as_ref() {
-                Some(previous) => mark.are_different(previous, value),
-                None => true,
-            },
-            // UniqueDirectRef: no mark to compare, so every write counts.
-            None => true,
-        }
-    }
-
-    /// Force a sync regardless of dirtiness — `ISyncManagedHolder.sync(true)`.
-    pub fn force_update(&self) {
-        self.sync_dirty.set(true);
-        self.persisted_dirty.set(true);
-        let value = (self.read)();
-        for listener in self.sync_listeners.borrow().iter() {
-            listener(&value);
-        }
-    }
-}
-
-/// The object-safe face of [`Ref<T>`], which is what [`storage`](crate::syncdata::storage) holds.
-///
-/// Values cross this boundary as [`serde_json::Value`], the crate's one representation.
-pub trait DynRef {
-    /// The field's name.
-    fn name(&self) -> &str;
-
-    /// The change-detection policy.
-    fn policy(&self) -> Policy;
-
-    /// Read the value.
-    fn get_value(&self) -> Value;
-
-    /// Write the value.
-    fn set_value(&self, value: Value);
-
-    /// `isSyncDirty`.
-    fn is_sync_dirty(&self) -> bool;
-
-    /// `isPersistedDirty`.
-    fn is_persisted_dirty(&self) -> bool;
-
-    /// `clearSyncDirty`.
-    fn clear_sync_dirty(&self);
-
-    /// `clearPersistedDirty`.
-    fn clear_persisted_dirty(&self);
-
-    /// `markAsDirty`.
-    fn mark_as_dirty(&self);
-
-    /// `update`.
-    fn update(&self);
-}
-
-impl<T> DynRef for Ref<T>
-where
-    T: Clone + Serialize + DeserializeOwned,
-{
-    fn name(&self) -> &str {
-        Ref::name(self)
-    }
-
-    fn policy(&self) -> Policy {
-        Ref::policy(self)
-    }
-
-    fn get_value(&self) -> Value {
-        serde_json::to_value(Ref::get(self)).unwrap_or(Value::Null)
-    }
-
-    fn set_value(&self, value: Value) {
-        if let Ok(decoded) = serde_json::from_value::<T>(value) {
-            Ref::set(self, decoded);
-        }
-    }
-
-    fn is_sync_dirty(&self) -> bool {
-        Ref::is_sync_dirty(self)
-    }
-
-    fn is_persisted_dirty(&self) -> bool {
-        Ref::is_persisted_dirty(self)
-    }
-
-    fn clear_sync_dirty(&self) {
-        Ref::clear_sync_dirty(self)
-    }
-
-    fn clear_persisted_dirty(&self) {
-        Ref::clear_persisted_dirty(self)
-    }
-
-    fn mark_as_dirty(&self) {
-        Ref::mark_as_dirty(self)
-    }
-
-    fn update(&self) {
-        Ref::update(self)
+        self.content.write_sync_from_stream(reader)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syncdata::mark::LazyMark;
-    use std::cell::RefCell;
+    use crate::syncdata::mark::ClosureMark;
 
-    /// A holder plus a ref into it, the way `ManagedFieldUtils.createRef` builds one.
-    fn harness(initial: i32) -> (Rc<RefCell<i32>>, Ref<i32>) {
-        let holder = Rc::new(RefCell::new(initial));
-        let ref_ = Ref::new(
-            "count",
-            {
-                let h = Rc::clone(&holder);
-                move || *h.borrow()
-            },
-            {
-                let h = Rc::clone(&holder);
-                move |v| *h.borrow_mut() = v
-            },
-            Policy::Mutable,
-            Some(Rc::new(LazyMark) as Rc<dyn MarkFn<i32>>),
-        );
-        (holder, ref_)
-    }
+    const SYNCED: KeyFlags = KeyFlags {
+        dest_sync: true,
+        persisted: false,
+        drop_saved: false,
+        lazy: false,
+        rerender: false,
+    };
+    const SAVED: KeyFlags = KeyFlags {
+        dest_sync: false,
+        persisted: true,
+        ..SYNCED
+    };
+    const BOTH: KeyFlags = KeyFlags {
+        persisted: true,
+        ..SYNCED
+    };
 
-    #[test]
-    fn write_dirties_and_clear() {
-        let (_holder, ref_) = harness(0);
-        assert!(!ref_.is_sync_dirty());
-        ref_.set(1);
-        assert!(ref_.is_sync_dirty());
-        assert!(ref_.is_persisted_dirty());
-        ref_.clear_sync_dirty();
-        assert!(!ref_.is_sync_dirty());
-    }
-
-    #[test]
-    fn equal_write_does_not_dirty_under_a_mark() {
-        let (_holder, ref_) = harness(5);
-        ref_.update(); // establishes the baseline
-        ref_.clear_sync_dirty();
-        ref_.set(5);
-        assert!(
-            !ref_.is_sync_dirty(),
-            "LazyMark says 5 == 5, so nothing changed"
-        );
-        ref_.set(6);
-        assert!(ref_.is_sync_dirty());
-    }
-
-    #[test]
-    fn unique_policy_always_dirties() {
-        let holder = Rc::new(RefCell::new(0i32));
-        let ref_ = Ref::new(
-            "count",
-            {
-                let h = Rc::clone(&holder);
-                move || *h.borrow()
-            },
-            {
-                let h = Rc::clone(&holder);
-                move |v| *h.borrow_mut() = v
-            },
-            Policy::Unique,
-            None,
-        );
-        ref_.set(0);
-        assert!(ref_.is_sync_dirty(), "no mark means every write counts");
-    }
-
-    #[test]
-    fn read_only_policy_never_dirties() {
-        let holder = Rc::new(RefCell::new(0i32));
-        let ref_ = Ref::new(
-            "locked",
-            {
-                let h = Rc::clone(&holder);
-                move || *h.borrow()
-            },
-            {
-                let h = Rc::clone(&holder);
-                move |v| *h.borrow_mut() = v
-            },
-            Policy::ReadOnly,
-            Some(Rc::new(LazyMark) as Rc<dyn MarkFn<i32>>),
-        );
-        ref_.set(9);
-        assert_eq!(*holder.borrow(), 9, "the write still lands");
-        assert!(!ref_.is_sync_dirty(), "a read-only field never dirties");
-    }
-
-    #[test]
-    fn conditional_holds_a_change_back_then_releases_it() {
-        let held = Rc::new(Cell::new(true));
-        let holder = Rc::new(RefCell::new(0i32));
-        let seen = Rc::new(RefCell::new(Vec::<i32>::new()));
-
-        let ref_ = {
-            let s = Rc::clone(&seen);
-            Ref::new(
-                "gated",
-                {
-                    let h = Rc::clone(&holder);
-                    move || *h.borrow()
-                },
-                {
-                    let h = Rc::clone(&holder);
-                    move |v| *h.borrow_mut() = v
-                },
-                Policy::Unique,
-                None,
-            )
-            .with_conditional({
-                let h = Rc::clone(&held);
-                move || h.get()
-            })
-            .on_sync(move |v| s.borrow_mut().push(*v))
+    fn content<T: Clone + Serialize + DeserializeOwned + 'static>(
+        cell: &Rc<RefCell<T>>,
+        accessor: &Accessor<T>,
+    ) -> FieldContent<T> {
+        let (read, write) = (Rc::clone(cell), Rc::clone(cell));
+        let set = move |value| {
+            write.replace(value);
         };
-
-        assert!(ref_.is_held_back());
-        ref_.set(7);
-        assert!(
-            ref_.is_held_back(),
-            "the predicate still holds, so the change is remembered"
-        );
-        assert!(seen.borrow().is_empty(), "nothing sent yet");
-
-        held.set(false);
-        assert!(!ref_.is_held_back());
-        ref_.update();
-        assert_eq!(*seen.borrow(), vec![7], "the held-back change is sent now");
-    }
-
-    #[test]
-    fn lazy_fields_ignore_the_predicate() {
-        let held = Rc::new(Cell::new(true));
-        let holder = Rc::new(RefCell::new(0i32));
-        let seen = Rc::new(RefCell::new(Vec::<i32>::new()));
-
-        let ref_ = {
-            let s = Rc::clone(&seen);
-            Ref::new(
-                "lazy",
-                {
-                    let h = Rc::clone(&holder);
-                    move || *h.borrow()
-                },
-                {
-                    let h = Rc::clone(&holder);
-                    move |v| *h.borrow_mut() = v
-                },
-                Policy::Unique,
-                None,
-            )
-            .with_lazy()
-            .with_conditional({
-                let h = Rc::clone(&held);
-                move || h.get()
-            })
-            .on_sync(move |v| s.borrow_mut().push(*v))
-        };
-
-        ref_.set(3);
-        assert_eq!(*seen.borrow(), vec![3], "lazy sends straight through");
-    }
-
-    #[test]
-    fn version_decides_change_for_read_only_managed() {
-        let uid = Rc::new(Cell::new(0u64));
-        let holder = Rc::new(RefCell::new(0i32));
-        let ref_ = Ref::new(
-            "managed",
-            {
-                let h = Rc::clone(&holder);
-                move || *h.borrow()
-            },
-            {
-                let h = Rc::clone(&holder);
-                move |v| *h.borrow_mut() = v
-            },
-            Policy::Unique,
-            None,
+        FieldContent::new(
+            Var::field(move || read.borrow().clone(), Some(set)),
+            accessor,
         )
-        .with_version({
-            let u = Rc::clone(&uid);
-            move || u.get()
-        });
+    }
 
-        ref_.update();
-        ref_.clear_sync_dirty();
+    fn field<T: Clone + Serialize + DeserializeOwned + 'static>(
+        value: T,
+        flags: KeyFlags,
+    ) -> (Rc<RefCell<T>>, Ref) {
+        let cell = Rc::new(RefCell::new(value));
+        let content = content(&cell, &Accessor::unique());
+        (cell, Ref::new("field", flags, content))
+    }
 
-        // Same uid, different value: no change, because the uid is the contract.
-        ref_.set(1);
-        assert!(!ref_.is_sync_dirty());
-
-        uid.set(1);
-        ref_.update();
-        assert!(ref_.is_sync_dirty(), "a new uid is a change");
+    fn marks(field: &Ref) -> (bool, bool) {
+        (field.is_sync_dirty(), field.is_persisted_dirty())
     }
 
     #[test]
-    fn dyn_ref_round_trips_through_json() {
-        let (holder, ref_) = harness(4);
-        let dyn_ref: &dyn DynRef = &ref_;
-        assert_eq!(dyn_ref.name(), "count");
-        assert_eq!(dyn_ref.get_value(), serde_json::json!(4));
-        dyn_ref.set_value(serde_json::json!(6));
-        assert_eq!(*holder.borrow(), 6);
-        assert_eq!(dyn_ref.get_value(), serde_json::json!(6));
+    fn only_a_change_makes_it_dirty() {
+        let (cell, field) = field(5, BOTH);
+        field.update();
+        assert_eq!(marks(&field), (false, false), "it is as it was");
+        cell.replace(5);
+        field.update();
+        assert_eq!(marks(&field), (false, false), "it was set to what it was");
+        cell.replace(6);
+        assert_eq!(marks(&field), (false, false), "nobody looked");
+        field.update();
+        assert_eq!(marks(&field), (true, true));
+
+        field.clear_sync_dirty();
+        assert_eq!(marks(&field), (false, true));
+        field.clear_persisted_dirty();
+        field.update();
+        assert_eq!(marks(&field), (false, false), "it did not change since");
     }
 
     #[test]
-    fn force_update_sends_even_when_clean() {
-        let holder = Rc::new(RefCell::new(2i32));
-        let seen = Rc::new(RefCell::new(Vec::<i32>::new()));
-        let ref_ = {
-            let s = Rc::clone(&seen);
-            Ref::new(
-                "count",
-                {
-                    let h = Rc::clone(&holder);
-                    move || *h.borrow()
-                },
-                {
-                    let h = Rc::clone(&holder);
-                    move |v| *h.borrow_mut() = v
-                },
-                Policy::Unique,
-                None,
-            )
-            .on_sync(move |v| s.borrow_mut().push(*v))
+    fn a_change_inside_a_value_is_one() {
+        let (cell, field) = field(vec![1.5, 2.5], SYNCED);
+        cell.borrow_mut()[1] = f64::NAN;
+        field.update();
+        assert!(field.is_sync_dirty());
+        field.clear_sync_dirty();
+        field.update();
+        assert!(!field.is_sync_dirty(), "a NaN is not a change every time");
+    }
+
+    #[test]
+    fn a_mark_function_decides_what_a_change_is() {
+        let parity = ClosureMark::new(
+            |v: &i32| json!(v % 2),
+            |mark: &Value, v: &i32| *mark == json!(v % 2),
+        );
+        let cell = Rc::new(RefCell::new(1));
+        let content = content(&cell, &Accessor::marked(Rc::new(parity)));
+        let field = Ref::new("field", SYNCED, content);
+        cell.replace(3);
+        field.update();
+        assert!(!field.is_sync_dirty());
+        cell.replace(4);
+        field.update();
+        assert!(field.is_sync_dirty());
+    }
+
+    #[test]
+    fn only_the_marks_that_were_asked_for_are_set() {
+        for (flags, expected) in [
+            (SYNCED, (true, false)),
+            (SAVED, (false, true)),
+            (KeyFlags::default(), (false, false)),
+        ] {
+            let (_, field) = field(0, flags);
+            field.mark_as_dirty();
+            assert_eq!(marks(&field), expected);
+        }
+    }
+
+    /// With a condition that is what the cell says.
+    fn conditional(flags: KeyFlags) -> (Rc<RefCell<i32>>, Rc<Cell<bool>>, Ref) {
+        let should_sync = Rc::new(Cell::new(true));
+        let (cell, field) = field(0, flags);
+        let asked = Rc::clone(&should_sync);
+        (cell, should_sync, field.with_condition(move || asked.get()))
+    }
+
+    #[test]
+    fn a_change_is_held_back_until_the_condition_holds() {
+        let (cell, should_sync, field) = conditional(BOTH);
+        cell.replace(1);
+        field.update();
+        assert_eq!(marks(&field), (true, true), "it holds");
+        field.clear_sync_dirty();
+        field.clear_persisted_dirty();
+
+        should_sync.set(false);
+        cell.replace(2);
+        field.update();
+        assert_eq!(marks(&field), (false, true), "it is saved regardless");
+        field.update();
+        assert!(!field.is_sync_dirty());
+        should_sync.set(true);
+        field.update();
+        assert!(field.is_sync_dirty());
+
+        // A sync in between that takes everything takes this as well.
+        field.clear_sync_dirty();
+        should_sync.set(false);
+        field.mark_as_dirty();
+        field.clear_sync_dirty();
+        should_sync.set(true);
+        field.update();
+        assert!(!field.is_sync_dirty());
+    }
+
+    #[test]
+    fn a_change_held_back_from_a_field_that_is_not_saved_is_found_later() {
+        let (cell, should_sync, field) = conditional(SYNCED);
+        should_sync.set(false);
+        cell.replace(1);
+        field.update();
+        assert!(!field.is_sync_dirty());
+        should_sync.set(true);
+        field.update();
+        assert!(field.is_sync_dirty());
+    }
+
+    #[test]
+    fn marking_a_lazy_field_does_not_ask_the_condition() {
+        let (_, should_sync, field) = conditional(KeyFlags { lazy: true, ..BOTH });
+        should_sync.set(false);
+        field.mark_as_dirty();
+        assert_eq!(marks(&field), (true, true));
+    }
+
+    #[test]
+    fn whoever_listens_is_told_of_every_mark() {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hear = |what: &'static str| -> Option<MarkListener> {
+            let heard = Rc::clone(&heard);
+            Some(Rc::new(move |field, is_dirty| {
+                heard.borrow_mut().push((what, is_dirty));
+                // As `IManaged.onPersistedMarkChanged` does.
+                if what == "saved" && is_dirty {
+                    field.clear_persisted_dirty();
+                }
+            }))
         };
+        let (_, field) = field(0, BOTH);
+        field.set_on_sync_listener(hear("synced"));
+        field.set_on_persisted_listener(hear("saved"));
+        field.mark_as_dirty();
+        field.clear_sync_dirty();
+        let expected = [
+            ("synced", true),
+            ("saved", true),
+            ("saved", false),
+            ("synced", false),
+        ];
+        assert_eq!(*heard.borrow(), expected);
+        assert_eq!(marks(&field), (false, false));
+    }
 
-        ref_.force_update();
-        assert_eq!(*seen.borrow(), vec![2]);
+    #[test]
+    fn a_value_is_read_and_written_in_every_form() {
+        let (cell, field) = field(Some(4), BOTH);
+        assert_eq!(field.read_persisted(), json!(4));
+        assert_eq!(field.read_initial_sync(), json!(4));
+        let mut writer = Writer::new();
+        field.read_sync_to_stream(&mut writer);
+
+        assert!(field.write_persisted(&json!(6)));
+        assert_eq!(*cell.borrow(), Some(6));
+        assert!(!field.write_persisted(&json!("text")));
+        assert_eq!(*cell.borrow(), Some(6), "it is as it was");
+        for null in [json!(null), json!("_NULL_")] {
+            cell.replace(Some(1));
+            assert!(field.write_initial_sync(&null));
+            assert_eq!(*cell.borrow(), None, "{null}");
+        }
+        assert!(field.write_sync_from_stream(&mut Reader::new(writer.as_bytes())));
+        assert_eq!(*cell.borrow(), Some(4));
+    }
+
+    #[test]
+    fn an_infinite_value_is_synced_and_saved() {
+        let (cell, field) = field(f32::INFINITY, BOTH);
+        let saved = field.read_persisted();
+        let mut writer = Writer::new();
+        field.read_sync_to_stream(&mut writer);
+        cell.replace(0.0);
+        assert!(field.write_persisted(&saved));
+        assert_eq!(*cell.borrow(), f32::INFINITY);
+        cell.replace(0.0);
+        assert!(field.write_sync_from_stream(&mut Reader::new(writer.as_bytes())));
+        assert_eq!(*cell.borrow(), f32::INFINITY);
+    }
+
+    #[test]
+    fn it_is_saved_under_its_key_with_the_prefix_before_it() {
+        let named = |key: Option<&str>| {
+            let field = field(0, SAVED).1;
+            field.with_persistent_key(key.map(str::to_owned))
+        };
+        assert_eq!(named(None).persisted_key(), "field");
+        assert_eq!(named(Some("")).persisted_key(), "field");
+        let field = named(Some("key"));
+        assert_eq!(field.persisted_key(), "key");
+        field.set_persisted_prefix(Some("first".into()));
+        assert_eq!(field.persisted_key(), "first.key");
+        field.set_persisted_prefix(Some(String::new()));
+        assert_eq!(field.persisted_key(), "key");
     }
 }

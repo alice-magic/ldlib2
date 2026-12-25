@@ -499,8 +499,10 @@ impl GraphModel {
         std::mem::take(&mut self.changes)
     }
 
-    /// Whether the graph differs from how it was loaded or last [marked saved](Self::mark_saved).
-    /// `setGraphObjectDirty` is an empty `todo` in Java.
+    /// Whether the graph differs from how it was loaded or last [marked saved](Self::mark_saved). An undo
+    /// has to go through a [`SavePoint`](crate::syncdata::SavePoint) for this to be so, as that of
+    /// [`History`](crate::nodegraph::gui::history::History) does. `setGraphObjectDirty` is an empty
+    /// `todo` in Java.
     pub fn is_dirty(&self) -> bool {
         self.is_dirty
     }

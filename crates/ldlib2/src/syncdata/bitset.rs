@@ -1,32 +1,19 @@
 //! `java.util.BitSet`, the part [`crate::syncdata`] uses.
 //!
-//! Java's `FieldManagedStorage` keeps two of these — `dirtySyncFields` and `dirtyPersistedFields`
-//! — and `SyncPacketBatch` sends one over the wire as `changed.toByteArray()`. A `Vec<bool>` would
-//! work but would not round-trip through the wire format identically, so the byte layout is kept.
+//! A sync says which fields it carries as `changed.toByteArray()`, so the byte layout is Java's:
+//! little-endian, and only as long as the highest bit needs.
 
-/// A growable bit set, laid out little-endian within each `u64` word, as `BitSet.toByteArray` is.
+/// A growable set of bits. Two are equal when the same bits are set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BitSet {
+    /// Never ends in a zero, so there is nothing to keep in step with it: the length is worked out.
     words: Vec<u64>,
-    /// How many bits of the last word are meaningful, when there is a partial one.
-    len: usize,
 }
 
 impl BitSet {
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// A set sized for `n` bits, as `new BitSet(n)` is.
-    ///
-    /// Java's `BitSet(n)` allocates the words but reports `length() == 0` until a bit is set, so
-    /// capacity and length stay separate here too.
-    pub fn with_capacity_bits(n: usize) -> Self {
-        Self {
-            words: vec![0; n.div_ceil(64)],
-            len: 0,
-        }
     }
 
     /// Set bit `i`.
@@ -36,33 +23,38 @@ impl BitSet {
             self.words.resize(word + 1, 0);
         }
         self.words[word] |= 1u64 << (i % 64);
-        if i + 1 > self.len {
-            self.len = i + 1;
-        }
     }
 
     /// Clear bit `i`.
     pub fn clear(&mut self, i: usize) {
-        if i < self.len && i / 64 < self.words.len() {
-            self.words[i / 64] &= !(1u64 << (i % 64));
+        if let Some(word) = self.words.get_mut(i / 64) {
+            *word &= !(1u64 << (i % 64));
+        }
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.words.last() == Some(&0) {
+            self.words.pop();
         }
     }
 
-    /// Whether bit `i` is set. Bits past [`BitSet::len`] read as clear, as in Java.
+    /// Whether bit `i` is set. Bits past [`BitSet::length`] are clear, as in Java.
     pub fn get(&self, i: usize) -> bool {
-        i < self.len
-            && i / 64 < self.words.len()
-            && (self.words[i / 64] >> (i % 64)) & 1 != 0
+        let word = self.words.get(i / 64);
+        word.is_some_and(|word| (word >> (i % 64)) & 1 != 0)
     }
 
-    /// `BitSet.isEmpty` — no bit set anywhere in the used range.
+    /// `BitSet.isEmpty` — whether no bit is set.
     pub fn is_empty(&self) -> bool {
-        !self.words.iter().any(|w| *w != 0)
+        self.words.is_empty()
     }
 
-    /// `BitSet.length` — one past the highest set bit, or zero.
+    /// `BitSet.length` — one past the highest bit that is set, or zero.
     pub fn length(&self) -> usize {
-        self.len
+        self.words.last().map_or(0, |last| {
+            self.words.len() * 64 - last.leading_zeros() as usize
+        })
     }
 
     /// `BitSet.cardinality`.
@@ -70,30 +62,28 @@ impl BitSet {
         self.words.iter().map(|w| w.count_ones() as usize).sum()
     }
 
-    /// `BitSet.toByteArray` — little-endian, two's complement, sign-extended like Java's.
+    /// `BitSet.toByteArray`.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let bytes = self
-            .words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect::<Vec<_>>();
-        // Java pads to a whole number of bytes and sign-extends a negative top bit; matching that
-        // needs the length, so the receiver reads `len` alongside.
+        let mut bytes: Vec<_> = self.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        bytes.truncate(self.length().div_ceil(8));
         bytes
     }
 
-    /// `BitSet.valueOf(byte[])`, given the bit length Java would have inferred.
-    pub fn from_bytes(bytes: &[u8], len: usize) -> Self {
-        let mut words = vec![0u64; bytes.len().div_ceil(8)];
-        for (i, b) in bytes.iter().enumerate() {
-            words[i / 8] |= (*b as u64) << (8 * (i % 8));
+    /// `BitSet.valueOf(byte[])`.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let mut set = Self {
+            words: vec![0; bytes.len().div_ceil(8)],
+        };
+        for (i, byte) in bytes.iter().enumerate() {
+            set.words[i / 8] |= u64::from(*byte) << (8 * (i % 8));
         }
-        Self { words, len }
+        set.trim();
+        set
     }
 
     /// Iterate the set bits in order.
     pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.len).filter(move |i| self.get(*i))
+        (0..self.length()).filter(move |i| self.get(*i))
     }
 }
 
@@ -101,45 +91,49 @@ impl BitSet {
 mod tests {
     use super::*;
 
+    fn of(bits: &[usize]) -> BitSet {
+        let mut set = BitSet::new();
+        bits.iter().for_each(|i| set.set(*i));
+        set
+    }
+
     #[test]
     fn set_get_clear() {
         let mut bs = BitSet::new();
         assert!(bs.is_empty());
         bs.set(70);
         assert!(bs.get(70));
-        assert!(!bs.get(69));
-        assert!(!bs.get(71));
+        assert!(!bs.get(69) && !bs.get(71) && !bs.get(1000));
         assert_eq!(bs.count(), 1);
+        bs.clear(1000);
         bs.clear(70);
         assert!(bs.is_empty());
     }
 
     #[test]
-    fn capacity_bits_starts_empty_at_size() {
-        let bs = BitSet::with_capacity_bits(200);
-        assert!(bs.is_empty());
+    fn clearing_the_highest_bit_makes_it_shorter() {
+        let mut bs = of(&[3, 70]);
+        assert_eq!(bs.length(), 71);
+        bs.clear(70);
+        assert_eq!(bs.length(), 4);
+        assert_eq!(bs, of(&[3]), "it does not matter how it got there");
+        bs.clear(3);
         assert_eq!(bs.length(), 0);
-        assert_eq!(bs.words.len(), 4);
     }
 
     #[test]
-    fn bytes_round_trip() {
-        let mut bs = BitSet::new();
-        for i in [0usize, 1, 63, 64, 65, 200] {
-            bs.set(i);
+    fn bytes_are_javas_and_round_trip() {
+        assert_eq!(BitSet::new().to_bytes(), [0u8; 0]);
+        assert_eq!(of(&[0, 9]).to_bytes(), [1, 2], "no more than are needed");
+        for bits in [vec![], vec![7], vec![0, 1, 63, 64, 65, 200]] {
+            let set = of(&bits);
+            assert_eq!(BitSet::from_bytes(&set.to_bytes()), set);
         }
-        let bytes = bs.to_bytes();
-        let back = BitSet::from_bytes(&bytes, bs.length());
-        assert_eq!(bs, back);
-        assert_eq!(back.count(), 6);
+        assert_eq!(BitSet::from_bytes(&[4, 0, 0]), of(&[2]));
     }
 
     #[test]
     fn iter_ones_is_ordered() {
-        let mut bs = BitSet::new();
-        bs.set(3);
-        bs.set(1);
-        bs.set(64);
-        assert_eq!(bs.iter_ones().collect::<Vec<_>>(), vec![1, 3, 64]);
+        assert_eq!(of(&[3, 1, 64]).iter_ones().collect::<Vec<_>>(), [1, 3, 64]);
     }
 }

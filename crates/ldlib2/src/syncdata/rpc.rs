@@ -1,18 +1,87 @@
 //! `com.lowdragmc.lowdraglib2.syncdata.rpc` — calling a holder's method from the other side.
 //!
-//! Java finds `@RPCMethod` methods by reflection, works out whether the first argument is the
-//! sender, resolves an `IDirectAccessor` per parameter, and marshals arguments through
-//! `RegistryFriendlyByteBuf`. Rust declares the method instead: [`RpcMethod`] carries its own
-//! metadata and an invocation closure, and [`RpcMethodMeta::first_arg_sender`] is a flag rather
-//! than something detected from a signature.
+//! Java finds `@RPCMethod` methods by reflection, and an accessor for each parameter. Rust declares the
+//! method instead: an [`RpcMethod`] is a name, the arguments it takes, and a closure. It is added to
+//! the [`FieldHolder`](crate::syncdata::FieldHolder) of its type, next to the fields, as the methods
+//! are in `ManagedFieldHolder`.
 //!
-//! Argument marshalling goes through [`wire`](crate::syncdata::wire), so `args2Bytes` and
-//! `bytes2Args` are the same round trip the rest of the module uses.
+//! - A Java method may ask for the sender by having it as its first parameter. The closure is always
+//!   given it, so there is no `isFirstArgSender` to work out.
+//! - An argument is a [`Value`] and is not checked against its [`TypeDesc`]. The closure has to decode
+//!   it anyway, and only the closure can say what to do when that fails.
+//! - `RPCPacketHandler`, which `RPCMethodMeta` implements for methods that belong to no object, is part
+//!   of `networking`.
+//!
+//! [`RpcManagedHolder`](crate::syncdata::RpcManagedHolder) is what sends and receives calls.
 
 use crate::syncdata::accessor::TypeDesc;
 use crate::syncdata::wire::{Reader, Writer};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::fmt;
 use std::rc::Rc;
+use uuid::Uuid;
+
+/// `RPCSender` — which side a call came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RpcSender {
+    /// `ofServer()`.
+    Server,
+    /// `ofClient(player)`.
+    Client {
+        /// `asPlayer`. The caller finds the player by it.
+        player: Uuid,
+    },
+}
+
+impl RpcSender {
+    /// `isServer`.
+    pub fn is_server(&self) -> bool {
+        matches!(self, Self::Server)
+    }
+
+    /// `isRemote`.
+    pub fn is_remote(&self) -> bool {
+        !self.is_server()
+    }
+
+    /// `asPlayer` — the player who sent it, unless it was the server.
+    pub fn player(&self) -> Option<Uuid> {
+        match self {
+            Self::Server => None,
+            Self::Client { player } => Some(*player),
+        }
+    }
+}
+
+/// Why a call did not go through. Java throws where it is sent, and logs where it is received.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RpcError {
+    /// There is no managed object with this index.
+    UnknownObject(u64),
+    /// The object has no method of this name.
+    UnknownMethod(String),
+    /// The call was damaged on the way.
+    Malformed,
+    /// Not as many arguments as the method takes.
+    ArgumentCount {
+        /// How many it takes.
+        expected: usize,
+    },
+}
+
+impl fmt::Display for RpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownObject(index) => write!(f, "no managed object {index}"),
+            Self::UnknownMethod(name) => write!(f, "no RPC method {name:?}"),
+            Self::Malformed => write!(f, "the call cannot be read"),
+            Self::ArgumentCount { expected } => write!(f, "expected {expected} arguments"),
+        }
+    }
+}
+
+impl std::error::Error for RpcError {}
 
 /// One parameter of an RPC method.
 #[derive(Debug, Clone)]
@@ -23,97 +92,129 @@ pub struct RpcArgMeta {
     pub ty: TypeDesc,
 }
 
-/// `RPCMethodMeta` — what an RPC method needs to be found and called.
+/// `RPCMethodMeta` — what is known about a method without the object it belongs to.
 #[derive(Debug, Clone)]
 pub struct RpcMethodMeta {
-    /// The method's name, as `@RPCMethod("otherName")` would rename it.
+    /// The name it is called by.
     pub name: String,
-    /// `isFirstArgSender` — whether argument zero is the sender rather than a real parameter.
-    pub first_arg_sender: bool,
-    /// The declared parameters, sender excluded.
+    /// The parameters, without the sender.
     pub args: Vec<RpcArgMeta>,
 }
 
 impl RpcMethodMeta {
-    /// Declare a method whose first argument is the sender.
-    pub fn with_sender(name: impl Into<String>, args: Vec<RpcArgMeta>) -> Self {
+    /// Declare a method.
+    pub fn new(name: impl Into<String>, args: Vec<RpcArgMeta>) -> Self {
         Self {
             name: name.into(),
-            first_arg_sender: true,
             args,
         }
     }
 
-    /// Declare a method taking only values.
-    pub fn without_sender(name: impl Into<String>, args: Vec<RpcArgMeta>) -> Self {
-        Self {
-            name: name.into(),
-            first_arg_sender: false,
-            args,
-        }
+    /// `serializeArgs`.
+    pub fn write_args(&self, writer: &mut Writer, args: &[Value]) -> Result<(), RpcError> {
+        self.check_count(args.len())?;
+        args.iter().for_each(|arg| writer.write_value(arg));
+        Ok(())
     }
 
-    /// How many real parameters the method takes.
-    pub fn arg_count(&self) -> usize {
-        self.args.len()
-    }
-
-    /// `serializeArgs` — the arguments as bytes, ready for the wire.
-    pub fn serialize_args(&self, args: &[Value]) -> Vec<u8> {
-        let mut writer = Writer::new();
-        for arg in args {
-            writer.write_value(arg);
-        }
-        writer.into_bytes()
-    }
-
-    /// `bytes2Args` — read the arguments back.
-    pub fn bytes_to_args(&self, bytes: &[u8]) -> Vec<Value> {
-        let mut reader = Reader::new(bytes);
-        let mut args = Vec::with_capacity(self.args.len());
-        while reader.remaining() > 0 {
+    /// The reading half of `invoke`. Reads the arguments the method takes and nothing after them.
+    pub fn read_args(&self, reader: &mut Reader<'_>) -> Result<Vec<Value>, RpcError> {
+        let mut args = Vec::new();
+        while args.len() < self.args.len() && reader.remaining() > 0 {
             args.push(reader.read_value());
         }
-        args
+        self.check_count(args.len())?;
+        if reader.has_failed() {
+            return Err(RpcError::Malformed);
+        }
+        Ok(args)
+    }
+
+    fn check_count(&self, count: usize) -> Result<(), RpcError> {
+        let expected = self.args.len();
+        let error = RpcError::ArgumentCount { expected };
+        (count == expected).then_some(()).ok_or(error)
+    }
+
+    /// `args2Bytes`.
+    pub fn args_to_bytes(&self, args: &[Value]) -> Result<Vec<u8>, RpcError> {
+        let mut writer = Writer::new();
+        self.write_args(&mut writer, args)?;
+        Ok(writer.into_bytes())
+    }
+
+    /// `bytes2Args`.
+    pub fn bytes_to_args(&self, bytes: &[u8]) -> Result<Vec<Value>, RpcError> {
+        self.read_args(&mut Reader::new(bytes))
     }
 }
 
-/// `IRPCSender` — the side that receives a call.
-pub trait RpcSender {
-    /// Deliver one call. `method` is the declared name; `args` excludes the sender when
-    /// [`RpcMethodMeta::first_arg_sender`] is set.
-    fn send_rpc(&self, method: &str, args: &[Value]);
+/// What a method does to its holder.
+type Invoke<H> = Rc<dyn Fn(&Rc<RefCell<H>>, &RpcSender, &[Value])>;
+
+/// `@RPCMethod` — a method of every `H`.
+pub struct RpcMethod<H> {
+    meta: Rc<RpcMethodMeta>,
+    invoke: Invoke<H>,
 }
 
-/// What calling an [`RpcMethod`] does.
-pub type InvokeFn = Rc<dyn Fn(&dyn RpcSender, &[Value])>;
-
-/// An `@RPCMethod` method, declared rather than reflected.
-pub struct RpcMethod {
-    meta: RpcMethodMeta,
-    invoke: InvokeFn,
+impl<H> Clone for RpcMethod<H> {
+    fn clone(&self) -> Self {
+        Self {
+            meta: Rc::clone(&self.meta),
+            invoke: Rc::clone(&self.invoke),
+        }
+    }
 }
 
-impl RpcMethod {
-    /// Declare a method. `invoke` receives the sender and the arguments, sender excluded.
+impl<H: 'static> RpcMethod<H> {
+    /// Declare a method. `invoke` is given as many arguments as `meta` has.
     pub fn new(
         meta: RpcMethodMeta,
-        invoke: impl Fn(&dyn RpcSender, &[Value]) + 'static,
+        invoke: impl Fn(&Rc<RefCell<H>>, &RpcSender, &[Value]) + 'static,
     ) -> Self {
         Self {
-            meta,
+            meta: Rc::new(meta),
             invoke: Rc::new(invoke),
         }
     }
 
-    /// The metadata.
+    /// Its name and parameters.
     pub fn meta(&self) -> &RpcMethodMeta {
         &self.meta
     }
 
-    /// `RPCMethodMeta.invoke`.
-    pub fn call(&self, sender: &dyn RpcSender, args: &[Value]) {
-        (self.invoke)(sender, args);
+    /// The method of one holder.
+    pub fn bind(&self, holder: &Rc<RefCell<H>>) -> BoundRpc {
+        let (invoke, holder) = (Rc::clone(&self.invoke), Rc::clone(holder));
+        BoundRpc {
+            meta: Rc::clone(&self.meta),
+            call: Rc::new(move |sender, args| invoke(&holder, sender, args)),
+        }
+    }
+}
+
+/// What a method does to the holder it is bound to.
+type Call = Rc<dyn Fn(&RpcSender, &[Value])>;
+
+/// An [`RpcMethod`] and the object to call it on.
+#[derive(Clone)]
+pub struct BoundRpc {
+    meta: Rc<RpcMethodMeta>,
+    call: Call,
+}
+
+impl BoundRpc {
+    /// Its name and parameters.
+    pub fn meta(&self) -> &RpcMethodMeta {
+        &self.meta
+    }
+
+    /// `RPCMethodMeta.invoke` — reads the arguments and calls it.
+    pub fn invoke(&self, sender: &RpcSender, reader: &mut Reader<'_>) -> Result<(), RpcError> {
+        let args = self.meta.read_args(reader)?;
+        (self.call)(sender, &args);
+        Ok(())
     }
 }
 
@@ -122,84 +223,57 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    struct Recorder {
-        seen: std::cell::RefCell<Vec<(String, Vec<Value>)>>,
-    }
-
-    impl RpcSender for Recorder {
-        fn send_rpc(&self, method: &str, args: &[Value]) {
-            self.seen.borrow_mut().push((method.to_string(), args.to_vec()));
-        }
+    fn meta(args: &[&'static str]) -> RpcMethodMeta {
+        let arg = |name: &&'static str| RpcArgMeta {
+            name: name.to_string(),
+            ty: TypeDesc::Named("Int"),
+        };
+        RpcMethodMeta::new("test", args.iter().map(arg).collect())
     }
 
     #[test]
     fn args_round_trip_through_bytes() {
-        let meta = RpcMethodMeta::without_sender(
-            "give",
-            vec![
-                RpcArgMeta {
-                    name: "amount".into(),
-                    ty: TypeDesc::Named("Int"),
-                },
-                RpcArgMeta {
-                    name: "name".into(),
-                    ty: TypeDesc::Named("String"),
-                },
-            ],
-        );
-
         let args = vec![json!(5), json!("sword")];
-        let bytes = meta.serialize_args(&args);
-        assert_eq!(meta.bytes_to_args(&bytes), args);
-        assert_eq!(meta.arg_count(), 2);
+        let meta = meta(&["amount", "name"]);
+        let bytes = meta.args_to_bytes(&args).unwrap();
+        assert_eq!(meta.bytes_to_args(&bytes), Ok(args));
+        assert_eq!(self::meta(&[]).args_to_bytes(&[]), Ok(vec![]));
+        assert_eq!(self::meta(&[]).bytes_to_args(&[]), Ok(vec![]));
     }
 
     #[test]
-    fn empty_args_round_trip() {
-        let meta = RpcMethodMeta::without_sender("ping", vec![]);
-        assert!(meta.serialize_args(&[]).is_empty());
-        assert!(meta.bytes_to_args(&[]).is_empty());
-    }
+    fn a_wrong_number_of_arguments_is_neither_sent_nor_called() {
+        let two = meta(&["a", "b"]);
+        let error = RpcError::ArgumentCount { expected: 2 };
+        for args in [vec![], vec![json!(1)], vec![json!(1), json!(2), json!(3)]] {
+            assert_eq!(two.args_to_bytes(&args), Err(error.clone()));
+        }
+        let one = meta(&["a"]).args_to_bytes(&[json!(1)]).unwrap();
+        assert_eq!(two.bytes_to_args(&one), Err(error));
 
-    #[test]
-    fn sender_flag_is_recorded_not_detected() {
-        let with = RpcMethodMeta::with_sender("touch", vec![]);
-        let without = RpcMethodMeta::without_sender("tick", vec![]);
-        assert!(with.first_arg_sender);
-        assert!(!without.first_arg_sender);
-    }
-
-    #[test]
-    fn invoke_reaches_the_sender() {
-        let method = RpcMethod::new(
-            RpcMethodMeta::with_sender("greet", vec![]),
-            |sender, _args| sender.send_rpc("greet", &[]),
+        // However much is sent, no more is read than is asked for.
+        assert_eq!(
+            meta(&["a"]).bytes_to_args(&[0; 1000]),
+            Ok(vec![Value::Null])
         );
-
-        let recorder = Recorder {
-            seen: std::cell::RefCell::new(Vec::new()),
-        };
-        method.call(&recorder, &[]);
-        assert_eq!(recorder.seen.borrow()[0].0, "greet");
     }
 
     #[test]
-    fn invoke_passes_arguments_through() {
-        let method = RpcMethod::new(
-            RpcMethodMeta::without_sender(
-                "add",
-                vec![RpcArgMeta {
-                    name: "n".into(),
-                    ty: TypeDesc::Named("Int"),
-                }],
-            ),
-            |sender, args| sender.send_rpc("add", args),
-        );
+    fn a_method_is_called_on_its_holder_and_told_who_called() {
+        let method = RpcMethod::new(meta(&["n"]), |h: &Rc<RefCell<Vec<_>>>, sender, args| {
+            h.borrow_mut().push((*sender, args[0].clone()));
+        });
+        let player = Uuid::from_u128(7);
+        let client = RpcSender::Client { player };
+        let holder = Rc::new(RefCell::new(Vec::new()));
+        let bytes = method.meta().args_to_bytes(&[json!(3)]).unwrap();
+        let bound = method.bind(&holder);
+        bound.invoke(&client, &mut Reader::new(&bytes)).unwrap();
+        assert!(bound.invoke(&client, &mut Reader::new(&[])).is_err());
+        assert_eq!(*holder.borrow(), [(client, json!(3))]);
 
-        let recorder = Recorder {
-            seen: std::cell::RefCell::new(Vec::new()),
-        };
-        method.call(&recorder, &[json!(7)]);
-        assert_eq!(recorder.seen.borrow()[0].1, vec![json!(7)]);
+        assert_eq!((client.is_remote(), client.player()), (true, Some(player)));
+        let server = RpcSender::Server;
+        assert_eq!((server.is_remote(), server.player()), (false, None));
     }
 }

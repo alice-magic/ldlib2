@@ -49,7 +49,8 @@
 //! so it cannot take anything back. It is a notice to whoever draws the graph, and the graph keeps
 //! its own. Undo is a [`HistoryStack`](crate::utils::history::HistoryStack) of saved graphs, as it is
 //! in Java: record [`to_value`](crate::syncdata::PersistedSerializable::to_value) after an edit, and
-//! load what the stack steps back to.
+//! [restore](crate::syncdata::SavePoint::restore) what the stack steps back to.
+//! [`History`](gui::history::History) does both.
 //!
 //! # What was dropped
 //!

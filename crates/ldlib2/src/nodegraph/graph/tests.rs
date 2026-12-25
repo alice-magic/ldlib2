@@ -1260,6 +1260,41 @@ mod saving {
     }
 
     #[test]
+    fn what_is_too_far_away_for_a_number_is_not_lost() {
+        let mut graph = graph();
+        full(&mut graph);
+        let count = |graph: &GraphModel| {
+            let elements = graph.nodes().count() + graph.reroute_points().count();
+            elements + graph.placemats().count() + graph.sticky_notes().count()
+        };
+        // As somebody would write it into the file.
+        let mut saved = graph.to_value();
+        let mut moved = 0;
+        for list in ["nodes", "placemats", "stickyNotes", "reroutePoints"] {
+            for element in saved[list].as_array_mut().unwrap() {
+                match element.get_mut("position") {
+                    Some(position) => position[0] = json!(1e39),
+                    None => element["x"] = json!(-1e39),
+                }
+                moved += 1;
+            }
+        }
+        assert!(moved > 4 && count(&graph) >= moved);
+
+        let mut loaded = TestGraph::new("Test").model();
+        for _ in 0..3 {
+            loaded.load_value(&saved);
+            assert!(loaded.diagnostics().is_empty(), "{}", log_of(&loaded));
+            assert_eq!(count(&loaded), count(&graph));
+            let note = loaded.sticky_notes().next().unwrap();
+            assert_eq!(note.position.x, f32::INFINITY);
+            // Into a file and out of it again.
+            saved = serde_json::from_str(&loaded.to_value().to_string()).unwrap();
+        }
+        assert_eq!(saved, loaded.to_value());
+    }
+
+    #[test]
     fn loading_replaces_what_was_there() {
         let mut graph = graph();
         let saved = graph.to_value();

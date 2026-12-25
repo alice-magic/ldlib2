@@ -21,11 +21,15 @@
 //!
 //! Loading replaces every element, so [`undo`](History::undo) says when it did, for whoever keeps
 //! something about them.
+//!
+//! The graph as it is in its file is a [`SavePoint`], and every load goes through it. So
+//! [`GraphModel::is_dirty`] is right after an undo as well, though a graph that was loaded takes itself
+//! for saved.
 
 use serde_json::Value;
 
 use crate::nodegraph::graph::GraphModel;
-use crate::syncdata::PersistedSerializable;
+use crate::syncdata::{PersistedSerializable, SavePoint};
 use crate::utils::history::HistoryStack;
 
 /// `HistoryStack.MAX_HISTORY_COUNT`, the current state included.
@@ -51,22 +55,25 @@ pub struct History {
     /// `None` could only be for want of a capacity, which there is.
     states: Option<HistoryStack<Snapshot>>,
     /// The graph as it is in its file.
-    saved: Value,
+    saved: SavePoint,
 }
 
 impl History {
     /// `clearHistory`, and the push that `loadGraph` does after it: the graph as it is now is as far back
     /// as one gets.
     pub fn new(graph: &GraphModel) -> Self {
-        let saved = graph.to_value();
+        let now = graph.to_value();
         let mut states = HistoryStack::new(MAX_HISTORY);
         if let Some(states) = &mut states {
             states.record(Snapshot {
                 name: String::new(),
-                graph: saved.clone(),
+                graph: now.clone(),
             });
         }
-        Self { states, saved }
+        Self {
+            states,
+            saved: SavePoint::at(now),
+        }
     }
 
     /// `UndoableGraphCommand.execute` — runs `edit` as one step of that name. When it fails, the graph is
@@ -89,7 +96,9 @@ impl History {
                     });
                 }
             }
-            Err(_) if after != before => graph.load_value(&before),
+            Err(_) if after != before => {
+                self.saved.restore(graph, &before);
+            }
             Err(_) => {}
         }
         result
@@ -131,7 +140,7 @@ impl History {
             return false;
         }
         if let Some(state) = states.current() {
-            graph.load_value(&state.graph);
+            self.saved.restore(graph, &state.graph);
         }
         true
     }
@@ -147,17 +156,17 @@ impl History {
         self.states.as_ref().is_some_and(HistoryStack::can_redo)
     }
 
-    /// Whether the graph differs from its file. [`GraphModel::is_dirty`] does not know after an undo: a
-    /// graph that was loaded takes itself for saved.
+    /// Whether the graph differs from its file. [`GraphModel::is_dirty`] says the same, unless somebody
+    /// else loaded something into it since the last step.
     pub fn is_dirty(&self, graph: &GraphModel) -> bool {
         let current = self.states.as_ref().and_then(HistoryStack::current);
-        graph.is_dirty() || current.is_some_and(|state| state.graph != self.saved)
+        graph.is_dirty() || current.is_some_and(|state| self.saved.is_dirty(&state.graph))
     }
 
     /// `notifySaved` — the graph is in its file as it is now.
     pub fn mark_saved(&mut self, graph: &mut GraphModel) {
         graph.mark_saved();
-        self.saved = self.sync(graph);
+        self.saved = SavePoint::at(self.sync(graph));
     }
 }
 
@@ -270,11 +279,28 @@ mod tests {
         history.mark_saved(&mut graph);
         assert!(!history.is_dirty(&graph));
         assert!(history.undo(&mut graph));
-        assert!(
-            !graph.is_dirty() && history.is_dirty(&graph),
-            "the graph does not know"
-        );
+        assert!(graph.is_dirty() && history.is_dirty(&graph));
         assert!(history.redo(&mut graph));
-        assert!(!history.is_dirty(&graph));
+        assert!(!graph.is_dirty() && !history.is_dirty(&graph));
+    }
+
+    #[test]
+    fn a_command_that_fails_leaves_the_graph_as_unsaved_as_it_was() {
+        let mut graph = graph();
+        let mut history = History::new(&graph);
+        let fail = |history: &mut History, graph: &mut GraphModel| {
+            let result = history.run(graph, "fail", |graph| {
+                graph.create_sticky_note(Vec2::ONE);
+                Err::<(), _>(())
+            });
+            assert_eq!(result, Err(()));
+            graph.is_dirty()
+        };
+        assert!(!fail(&mut history, &mut graph));
+        let note = Command::CreateStickyNote(Vec2::ZERO);
+        run(&mut history, &mut graph, &note).unwrap();
+        assert!(fail(&mut history, &mut graph));
+        history.mark_saved(&mut graph);
+        assert!(!fail(&mut history, &mut graph));
     }
 }

@@ -1,153 +1,86 @@
 //! `com.lowdragmc.lowdraglib2.syncdata.var` — where a managed field's value lives.
 //!
-//! Java splits this into six classes because each one reaches the value differently: `FieldVar`
-//! reflects `field.get(instance)`, `ReadOnlyVar` caches a `WeakReference` and throws on `set`,
-//! `ManagedHolderVar.of` wraps a constant, `ArrayVar` indexes an array, `IReadOnlyManagedVar`
-//! round-trips through serialize/deserialize methods. Rust gets the same six behaviours from one
-//! [`Var<T>`] whose *storage* is an enum and whose *flags* are set at construction, because the
-//! only thing those classes differ in is where the value comes from.
+//! | Java | Here |
+//! |---|---|
+//! | `IVar`, and `FieldVar` with its eight subclasses for primitives | [`Var::field`] |
+//! | `ManagedHolderVar.of`, `ofNull` and `ofType` | [`Var::owned`], [`Var::defaulted`] |
+//! | `ReadOnlyVar` | a [`Var`] without a setter. Java throws when one is set; [`Var::set`] returns false |
+//! | `ArrayVar` and its nine subclasses | [`ArrayVar`] |
+//! | `IReadOnlyManagedVar`, and `@ReadOnlyManaged` | [`ReadOnlyManaged`] |
 //!
-//! `ManagedHolderVar.ofNull(type)`'s primitive-to-wrapper map has no counterpart: a Rust generic
-//! already knows whether it was handed `i32` or `Option<i32>`, so `Var::defaulted()` covers it.
+//! `isPrimitive` asks whether the value can be null, which is whether `T` is an `Option`.
 
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Where a [`Var`]'s value comes from.
-enum Access<T> {
-    /// The var owns the value. `ManagedHolderVar.of` does this; `FieldVar` never does.
-    Owned(RefCell<T>),
-    /// Reads and writes through the holder that owns the field. `FieldVar` does this.
-    ///
-    /// `set` is absent for a read-only field, which is exactly what `ReadOnlyVar.set` throwing
-    /// `UnsupportedOperationException` expresses.
-    Borrowed {
-        get: Rc<dyn Fn() -> T>,
-        set: Option<Rc<dyn Fn(T)>>,
-    },
-}
-
-/// `IVar<TYPE>` — one managed field, however it is stored.
+/// `IVar<TYPE>` — reads and writes one value, wherever it is.
 pub struct Var<T> {
-    name: String,
-    read_only: bool,
-    lazy: bool,
-    access: Access<T>,
+    get: Rc<dyn Fn() -> T>,
+    set: Option<Rc<dyn Fn(T)>>,
 }
 
-impl<T: Clone> Var<T> {
-    /// `FieldVar` — a field reached through the holder.
-    ///
-    /// `get` replaces `field.get(instance)`; `set` replaces `field.set(instance, value)` and is
-    /// `None` for a read-only field.
-    pub fn field(
-        name: impl Into<String>,
-        read_only: bool,
-        lazy: bool,
-        get: impl Fn() -> T + 'static,
-        set: Option<impl Fn(T) + 'static>,
-    ) -> Self {
+impl<T: 'static> Var<T> {
+    /// `FieldVar` — a field, read by `get` and written by `set`. Without a `set` it is read-only.
+    pub fn field(get: impl Fn() -> T + 'static, set: Option<impl Fn(T) + 'static>) -> Self {
         Self {
-            name: name.into(),
-            read_only,
-            lazy,
-            access: Access::Borrowed {
-                get: Rc::new(get),
-                set: set.map(|f| Rc::new(f) as Rc<dyn Fn(T)>),
-            },
+            get: Rc::new(get),
+            set: set.map(|set| Rc::new(set) as Rc<dyn Fn(T)>),
         }
     }
 
-    /// `ManagedHolderVar.of(value)` — a var wrapping a value the var owns.
-    pub fn owned(name: impl Into<String>, value: T) -> Self {
-        Self {
-            name: name.into(),
-            read_only: false,
-            lazy: false,
-            access: Access::Owned(RefCell::new(value)),
-        }
-    }
-
-    /// `ManagedHolderVar.ofNull(type)` / `ofType(type)` — a var whose value is the type's default.
-    pub fn defaulted(name: impl Into<String>) -> Self
+    /// `ManagedHolderVar.of(value)` — a value that is nobody's field.
+    pub fn owned(value: T) -> Self
     where
-        T: Default,
+        T: Clone,
     {
-        Self::owned(name, T::default())
+        let cell = Rc::new(RefCell::new(value));
+        let read = Rc::clone(&cell);
+        Self::field(
+            move || read.borrow().clone(),
+            Some(move |value| {
+                cell.replace(value);
+            }),
+        )
     }
 
-    /// Read the current value.
-    ///
-    /// For a [`Borrowed`](Access::Borrowed) field this clones out of the holder, which is what
-    /// `field.get` plus a cast does in Java.
+    /// `ManagedHolderVar.ofNull(type)` and `ofType(type)`.
+    pub fn defaulted() -> Self
+    where
+        T: Clone + Default,
+    {
+        Self::owned(T::default())
+    }
+
+    /// `value`.
     pub fn get(&self) -> T {
-        match &self.access {
-            Access::Owned(cell) => cell.borrow().clone(),
-            Access::Borrowed { get, .. } => get(),
-        }
+        (self.get)()
     }
 
-    /// Write a new value. Returns false when the field is read-only, which is
-    /// `ReadOnlyVar.set` throwing rather than silently dropping.
+    /// `set`. False when it is read-only.
     pub fn set(&self, value: T) -> bool {
-        match &self.access {
-            Access::Owned(cell) => {
-                *cell.borrow_mut() = value;
-                true
-            }
-            Access::Borrowed { set, .. } => match set {
-                Some(set) => {
-                    set(value);
-                    true
-                }
-                None => false,
-            },
-        }
+        let set = self.set.as_ref().map(|set| set(value));
+        set.is_some()
     }
 
-    /// The field's name, as `@Persisted("otherName")` would rename it.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// `IVar.isReadOnly`.
+    /// Whether there is no way to set it.
     pub fn is_read_only(&self) -> bool {
-        self.read_only
-    }
-
-    /// `IVar.isLazy` — a lazy field ignores the conditional-sync predicate entirely.
-    pub fn is_lazy(&self) -> bool {
-        self.lazy
-    }
-
-    /// Mark the var read-only. Used by `@ReadOnlyManaged`, whose field is writable inside the
-    /// holder but not from outside.
-    pub fn mark_read_only(&mut self) {
-        self.read_only = true;
-    }
-
-    /// Mark the var lazy.
-    pub fn mark_lazy(&mut self) {
-        self.lazy = true;
+        self.set.is_none()
     }
 }
 
-/// `ArrayVar<TYPE>` — a `Var` over an array, with element access.
-///
-/// Java's version exists because `T[]` is not an `IVar<T>`; here `Vec<T>` is just another `T`, so
-/// this is a thin indexing layer rather than a second storage model.
+/// `ArrayVar<TYPE, TYPE_ARRAY>` — the elements of an array that is a [`Var`].
 pub struct ArrayVar<T> {
     var: Var<Vec<T>>,
 }
 
-impl<T: Clone> ArrayVar<T> {
-    /// Wrap a `Var<Vec<T>>`.
+impl<T: Clone + 'static> ArrayVar<T> {
+    /// The elements of `var`.
     pub fn new(var: Var<Vec<T>>) -> Self {
         Self { var }
     }
 
-    /// The underlying var, for sync and persist wiring.
+    /// The array itself.
     pub fn var(&self) -> &Var<Vec<T>> {
         &self.var
     }
@@ -180,60 +113,90 @@ impl<T: Clone> ArrayVar<T> {
     }
 }
 
-/// `IReadOnlyManagedVar` — a read-only field the holder can still serialize and rebuild.
+/// Something said about an object of type `H`.
+type Of<H, T> = Rc<dyn Fn(&Rc<RefCell<H>>) -> T>;
+
+/// Puts the object with a uid into a field of an `H`.
+type Create<H> = Rc<dyn Fn(&Rc<RefCell<H>>, &Value)>;
+
+/// `@ReadOnlyManaged` and `IReadOnlyManagedVar` — a field whose value cannot be sent, only made anew.
 ///
-/// `@ReadOnlyManaged(serializeMethod = …, deserializeMethod = …)` marks a field whose real value
-/// lives somewhere the holder controls. Reading it goes *through* the two methods, so a caller
-/// gets a rebuilt copy and cannot mutate the original — the whole reason `ReadOnlyManagedRef`
-/// exists.
-/// `@ReadOnlyManaged`'s serialize method: a uid plus the payload.
-pub type SerializeFn<T> = Rc<dyn Fn(&T) -> (u64, Value)>;
-
-/// `@ReadOnlyManaged`'s deserialize method.
-pub type DeserializeFn<T> = Rc<dyn Fn(u64, &Value) -> T>;
-
-pub struct ManagedVar<T> {
-    inner: Var<T>,
-    /// `(uid, payload)` — the uid lets [`ReadOnlyManagedRef`] notice a change without comparing
-    /// payloads, which is `serializeUid`'s job.
-    serialize: SerializeFn<T>,
-    deserialize: DeserializeFn<T>,
+/// Such a field holds an object of a kind that has to be known before its data means anything: a
+/// `Box<dyn Trait>`, or one that is there or not. The *uid* says which. It goes ahead of the data, and
+/// a side that has another object makes the right one first.
+///
+/// The methods the annotation names are closures here. In Java they are given the value or return it,
+/// where these are given the holder, and so can be about something that has no type to speak of.
+pub struct ReadOnlyManaged<H> {
+    uid: Of<H, Value>,
+    create: Create<H>,
+    is_dirty: Option<Of<H, bool>>,
 }
 
-impl<T: Clone> ManagedVar<T> {
-    /// Build from a var plus the two methods.
+impl<H> Clone for ReadOnlyManaged<H> {
+    fn clone(&self) -> Self {
+        Self {
+            uid: Rc::clone(&self.uid),
+            create: Rc::clone(&self.create),
+            is_dirty: self.is_dirty.clone(),
+        }
+    }
+}
+
+impl<H: 'static> ReadOnlyManaged<H> {
+    /// `serializeMethod` and `deserializeMethod`. `uid` is null while the field is. `create` puts the
+    /// object with this uid into the field, and none for null.
     pub fn new(
-        inner: Var<T>,
-        serialize: impl Fn(&T) -> (u64, Value) + 'static,
-        deserialize: impl Fn(u64, &Value) -> T + 'static,
+        uid: impl Fn(&Rc<RefCell<H>>) -> Value + 'static,
+        create: impl Fn(&Rc<RefCell<H>>, &Value) + 'static,
     ) -> Self {
         Self {
-            inner,
-            serialize: Rc::new(serialize),
-            deserialize: Rc::new(deserialize),
+            uid: Rc::new(uid),
+            create: Rc::new(create),
+            is_dirty: None,
         }
     }
 
-    /// The underlying var.
-    pub fn var(&self) -> &Var<T> {
-        &self.inner
+    /// `onDirtyMethod` — whether the object changed since it was last asked, instead of looking.
+    pub fn on_dirty(mut self, is_dirty: impl Fn(&Rc<RefCell<H>>) -> bool + 'static) -> Self {
+        self.is_dirty = Some(Rc::new(is_dirty));
+        self
     }
 
-    /// Read a *rebuilt* copy, going through serialize then deserialize.
-    pub fn get(&self) -> T {
-        let raw = self.inner.get();
-        let (uid, payload) = (self.serialize)(&raw);
-        (self.deserialize)(uid, &payload)
+    /// `IReadOnlyManagedVar.fromManagedKey` — for the field of one holder.
+    pub(super) fn bind(&self, holder: &Rc<RefCell<H>>) -> ManagedVar {
+        let bound = |ask: &Of<H, Value>| {
+            let (ask, holder) = (Rc::clone(ask), Rc::clone(holder));
+            Box::new(move || ask(&holder))
+        };
+        let (create, object) = (Rc::clone(&self.create), Rc::clone(holder));
+        ManagedVar {
+            uid: bound(&self.uid),
+            create: Box::new(move |uid| create(&object, uid)),
+            is_dirty: self.is_dirty.clone().map(|is_dirty| {
+                let holder = Rc::clone(holder);
+                Box::new(move || is_dirty(&holder)) as Box<dyn Fn() -> bool>
+            }),
+        }
     }
+}
 
-    /// The uid of the current value, for change detection.
-    pub fn uid(&self) -> u64 {
-        (self.serialize)(&self.inner.get()).0
-    }
+/// A [`ReadOnlyManaged`] of one holder.
+pub(super) struct ManagedVar {
+    /// `serializeUid`.
+    pub(super) uid: Box<dyn Fn() -> Value>,
+    /// `deserializeUid`, and the `set` after it.
+    pub(super) create: Box<dyn Fn(&Value)>,
+    /// `checkIsDirty`, when `hasDirtyChecker`.
+    pub(super) is_dirty: Option<Box<dyn Fn() -> bool>>,
+}
 
-    /// The payload of the current value.
-    pub fn payload(&self) -> Value {
-        (self.serialize)(&self.inner.get()).1
+impl ManagedVar {
+    /// Has the field hold the object with this uid. The one there stays when it is that already.
+    pub(super) fn ensure(&self, uid: &Value) {
+        if (self.uid)() != *uid {
+            (self.create)(uid);
+        }
     }
 }
 
@@ -241,40 +204,25 @@ impl<T: Clone> ManagedVar<T> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::cell::RefCell;
 
     #[test]
     fn owned_var_reads_and_writes() {
-        let var = Var::owned("count", 7i32);
+        let var = Var::owned(7i32);
         assert_eq!(var.get(), 7);
         assert!(var.set(9));
         assert_eq!(var.get(), 9);
         assert!(!var.is_read_only());
+        assert!(Var::<Vec<i32>>::defaulted().get().is_empty());
     }
 
     #[test]
-    fn defaulted_var_uses_the_default() {
-        let var: Var<Vec<i32>> = Var::defaulted("items");
-        assert_eq!(var.get(), Vec::<i32>::new());
-    }
-
-    #[test]
-    fn borrowed_var_goes_through_the_holder() {
+    fn a_field_is_the_holders() {
         let holder = Rc::new(RefCell::new(3i32));
+        let (read, write) = (Rc::clone(&holder), Rc::clone(&holder));
         let var = Var::field(
-            "count",
-            false,
-            false,
-            {
-                let h = Rc::clone(&holder);
-                move || *h.borrow()
-            },
-            Some({
-                let h = Rc::clone(&holder);
-                move |v| *h.borrow_mut() = v
-            }),
+            move || *read.borrow(),
+            Some(move |v| *write.borrow_mut() = v),
         );
-
         assert_eq!(var.get(), 3);
         assert!(var.set(4));
         assert_eq!(*holder.borrow(), 4, "the write must reach the holder");
@@ -282,58 +230,43 @@ mod tests {
 
     #[test]
     fn read_only_var_refuses_writes() {
-        let var = Var::field("locked", true, false, || 1i32, None::<fn(i32)>);
+        let var = Var::field(|| 1i32, None::<fn(i32)>);
         assert!(var.is_read_only());
-        assert!(!var.set(2), "ReadOnlyVar.set throws in Java; here it reports false");
+        assert!(!var.set(2), "ReadOnlyVar.set throws in Java");
         assert_eq!(var.get(), 1);
     }
 
     #[test]
-    fn lazy_flag_is_carried() {
-        let mut var = Var::owned("x", 0i32);
-        assert!(!var.is_lazy());
-        var.mark_lazy();
-        assert!(var.is_lazy());
-    }
-
-    #[test]
     fn array_var_indexes_elements() {
-        let var = ArrayVar::new(Var::owned("slots", vec![1i32, 2, 3]));
-        assert_eq!(var.len(), 3);
+        let var = ArrayVar::new(Var::owned(vec![1i32, 2, 3]));
+        assert_eq!((var.len(), var.is_empty()), (3, false));
         assert_eq!(var.get(1), Some(2));
         assert_eq!(var.get(9), None, "out of range yields None, not a panic");
         assert!(var.set(1, 20));
-        assert_eq!(var.get(1), Some(20));
+        assert_eq!(var.var().get(), [1, 20, 3]);
         assert!(!var.set(9, 30));
         assert_eq!(var.len(), 3);
     }
 
     #[test]
-    fn managed_var_rebuilds_on_read() {
-        // The "real" value is a private counter; reading hands back a snapshot.
-        let store = Rc::new(RefCell::new(0i32));
-        let var = Var::field(
-            "ticks",
-            true,
-            false,
-            {
-                let s = Rc::clone(&store);
-                move || *s.borrow()
+    fn an_object_is_made_only_when_it_is_another() {
+        let holder = Rc::new(RefCell::new((String::from("a"), 0)));
+        type Shared = Rc<RefCell<(String, i32)>>;
+        let managed = ReadOnlyManaged::new(
+            |h: &Shared| json!(h.borrow().0),
+            |h: &Shared, uid| {
+                let mut h = h.borrow_mut();
+                h.0 = uid.as_str().unwrap_or_default().to_owned();
+                h.1 += 1;
             },
-            None::<fn(i32)>,
         );
-        let managed = ManagedVar::new(
-            var,
-            |v: &i32| (*v as u64, json!({ "ticks": v })),
-            |_uid, payload| payload["ticks"].as_i64().unwrap_or(0) as i32,
-        );
-
-        assert_eq!(managed.get(), 0);
-        assert_eq!(managed.uid(), 0);
-        assert_eq!(managed.payload(), json!({ "ticks": 0 }));
-
-        *store.borrow_mut() = 5;
-        assert_eq!(managed.get(), 5, "the read must go through the methods");
-        assert_eq!(managed.uid(), 5);
+        let var = managed.bind(&holder);
+        var.ensure(&json!("a"));
+        assert_eq!(holder.borrow().1, 0, "it is that one already");
+        var.ensure(&json!("b"));
+        assert_eq!(*holder.borrow(), ("b".to_string(), 1));
+        assert!(var.is_dirty.is_none());
+        let checked = managed.on_dirty(|h| h.borrow().1 > 0).bind(&holder);
+        assert!(checked.is_dirty.is_some_and(|is_dirty| is_dirty()));
     }
 }

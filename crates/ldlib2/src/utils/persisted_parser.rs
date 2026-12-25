@@ -46,7 +46,8 @@
 //! - A value of the wrong type leaves its field as it was, which is [`ManagedKey`]'s rule. The Java
 //!   does that for a number, a boolean or a string. For anything else it throws, with the fields
 //!   before it already loaded.
-//! - JSON cannot hold a NaN or an infinity. One is saved as null, so it does not come back.
+//! - JSON cannot hold a NaN or an infinity. What is saved instead is up to
+//!   [`encode`](crate::syncdata::encode), and an infinite `f32` comes back.
 //! - A stream carries the saved form, names included, so the two ends need not agree on the fields.
 //!   The Java sends values by position. It also sends a field [`PersistedParser::skip`] leaves out
 //!   of a save, and that is not done here, so the receiver has to be reset first. A save has the
@@ -90,6 +91,10 @@ impl<S: PersistedSerializable> PersistedSerializable for Rc<RefCell<S>> {
 
     fn load_from(&mut self, data: &Map<String, Value>) {
         self.borrow_mut().load_from(data);
+    }
+
+    fn mark_dirty(&mut self) {
+        self.borrow_mut().mark_dirty();
     }
 }
 
