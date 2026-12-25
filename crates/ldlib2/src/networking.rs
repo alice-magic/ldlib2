@@ -17,19 +17,25 @@
 //! | `PacketRPCPacket` | here |
 //! | `PacketRPCBlockEntity` | [`RpcManagedHolder`](crate::syncdata::RpcManagedHolder), with the position it is at |
 //! | `SPacketAutoSyncBlockEntity`, `SPacketAutoSyncBlockEntities` | [`block_entity`](crate::syncdata::block_entity), the second being many of the first |
-//! | `PacketModularUISync`, `PacketUIRPCEvent`, `PacketUIRPCEventReturn` | `gui.sync`, which is not ported |
+//! | `PacketModularUISync`, `PacketUIRPCEvent`, `PacketUIRPCEventReturn` | [`gui::sync`](crate::gui::sync). They are the three kinds of [`UiPacket`], and it is here |
 //!
 //! # Deviations
 //!
 //! - A call of a name nobody has is an error where it is sent and where it is received. Java logs a warning and
 //!   sends an empty one.
 //! - What was not read to its end is refused.
+//!
+//! The packets of a UI have no address, as in Java: they are for the menu that the player has open. If that is
+//! another by the time one arrives, it is read as if it were for that one. What does not [fit](crate::gui::sync::manager)
+//! is refused, but a click fits any element that listens for clicks. A host that minds sends the number of the menu
+//! along, and drops what is for the last.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::Value;
 
+use crate::gui::sync::{SyncError, UISyncManagerHolder};
 use crate::syncdata::rpc::{RpcError, RpcSender};
 use crate::syncdata::wire::{Reader, Writer};
 
@@ -109,15 +115,136 @@ impl RpcPackets {
     }
 }
 
+/// `PacketModularUISync`, `PacketUIRPCEvent` and `PacketUIRPCEventReturn` — what the two sides of a UI tell each
+/// other, for the host to send to the other side. All of them go both ways.
+///
+/// In Java these are three classes of the same 70 lines, for each has to be a payload of its own. The host makes
+/// one of [`id`](Self::id) and [`bytes`](Self::bytes), and [`new`](Self::new) of those where it arrives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiPacket {
+    /// `PacketModularUISync` — values that changed.
+    Sync(Vec<u8>),
+    /// `PacketUIRPCEvent` — an event to run.
+    RpcEvent(Vec<u8>),
+    /// `PacketUIRPCEventReturn` — what one returned.
+    RpcReturn(Vec<u8>),
+}
+
+impl UiPacket {
+    /// `PacketModularUISync.ID`.
+    pub const SYNC: &'static str = "ldlib2:modular_ui_sync";
+    /// `PacketUIRPCEvent.ID`.
+    pub const RPC_EVENT: &'static str = "ldlib2:ui_rpc_event";
+    /// `PacketUIRPCEventReturn.ID`.
+    pub const RPC_RETURN: &'static str = "ldlib2:ui_rpc_event_return";
+
+    /// `decode`. `None` when the id is of none of these.
+    pub fn new(id: &str, bytes: Vec<u8>) -> Option<Self> {
+        match id {
+            Self::SYNC => Some(Self::Sync(bytes)),
+            Self::RPC_EVENT => Some(Self::RpcEvent(bytes)),
+            Self::RPC_RETURN => Some(Self::RpcReturn(bytes)),
+            _ => None,
+        }
+    }
+
+    /// `type`.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Sync(_) => Self::SYNC,
+            Self::RpcEvent(_) => Self::RPC_EVENT,
+            Self::RpcReturn(_) => Self::RPC_RETURN,
+        }
+    }
+
+    /// `write` — what is in it.
+    pub fn bytes(&self) -> &[u8] {
+        let (Self::Sync(bytes) | Self::RpcEvent(bytes) | Self::RpcReturn(bytes)) = self;
+        bytes
+    }
+
+    /// `execute` — gives it to `menu`, the UI that the player has open. Returns what of it could not be used.
+    /// Without a UI there is nobody it is for, and that is no error: a menu can close while a packet is under way.
+    #[must_use = "Java logs these"]
+    pub fn execute(&self, menu: &(impl UISyncManagerHolder + ?Sized)) -> Vec<SyncError> {
+        let Some(manager) = menu.sync_manager() else {
+            return Vec::new();
+        };
+        let result = match self {
+            Self::Sync(bytes) => return manager.handle_sync_packet(bytes),
+            Self::RpcEvent(bytes) => manager.handle_event(bytes),
+            Self::RpcReturn(bytes) => manager.handle_return(bytes),
+        };
+        result.err().into_iter().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use serde_json::json;
     use uuid::Uuid;
 
     use super::*;
+    use crate::core;
+    use crate::gui::sync::{RpcEvent, SyncValue, UISyncManager};
+
+    struct Menu(Option<UISyncManager>);
+
+    impl UISyncManagerHolder for Menu {
+        fn sync_manager(&self) -> Option<UISyncManager> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_packet_of_a_ui_is_its_id_and_its_bytes() {
+        let bytes = vec![1, 2, 3];
+        for path in ["modular_ui_sync", "ui_rpc_event", "ui_rpc_event_return"] {
+            let packet = UiPacket::new(&core::id(path), bytes.clone()).unwrap();
+            assert_eq!((packet.id(), packet.bytes()), (&*core::id(path), &*bytes));
+        }
+        assert_eq!(UiPacket::new("ldlib2:something", bytes), None);
+    }
+
+    #[test]
+    fn each_packet_of_a_ui_does_what_it_is_for() {
+        // What is sent here arrives here, for this is about where a packet goes and not between whom.
+        let manager = UISyncManager::new();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let wire = Rc::clone(&sent);
+        manager.connect(move |packet| wire.borrow_mut().push(packet));
+        let value = SyncValue::new("n", 1);
+        let double = RpcEvent::new(|n: i32| 2 * n);
+        manager
+            .register_sync_value(&value)
+            .register_rpc_event(&double);
+        let answer = Rc::new(Cell::new(0));
+        let given = Rc::clone(&answer);
+        value.set(5);
+        assert!(manager.tick());
+        assert!(manager.request(&double, 21, move |n| given.set(n)));
+        value.set(0);
+
+        let menu = Menu(Some(manager));
+        let mut ids = Vec::new();
+        while !sent.borrow().is_empty() {
+            let packet = sent.borrow_mut().remove(0);
+            assert_eq!(packet.execute(&Menu(None)), []);
+            assert_eq!(packet.execute(&menu), []);
+            ids.push(packet.id());
+        }
+        assert_eq!(
+            ids,
+            [UiPacket::SYNC, UiPacket::RPC_EVENT, UiPacket::RPC_RETURN]
+        );
+        assert_eq!((value.get(), answer.get()), (5, 42));
+
+        let broken = UiPacket::RpcReturn(Vec::new());
+        assert_eq!(broken.execute(&menu), [SyncError::Malformed]);
+    }
 
     #[test]
     fn a_call_arrives_with_its_arguments_and_who_sent_it() {

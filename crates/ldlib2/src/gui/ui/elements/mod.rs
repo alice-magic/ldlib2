@@ -56,7 +56,8 @@
 //! trait [`Bindable`], for code that takes any such widget: [`bind_source`] is the only one. The
 //! configurator does not cover it, for a [`Binding`] is asked for a value and never tells of one.
 //! `IObserver` is a listener, and what it had besides, being told of ticks, is one for
-//! [`EventKind::Tick`]. `IDataProvider` is `gui.sync`, except for the one over a supplier.
+//! [`EventKind::Tick`]. `IDataProvider` is in [`gui::sync`](crate::gui::sync), and so is what binds a
+//! widget to a value on a server.
 //!
 //! # No builders
 //!

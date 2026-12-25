@@ -109,9 +109,9 @@
 //!
 //! # What is missing
 //!
-//! A menu. In Java that is a UI on both sides, and what is in its slots and fields goes between them: `gui.factory`,
-//! `gui.holder` and `gui.sync`, which are not ported. [`ServerHost::open_ui`] says which UI a player is to see. What
-//! the two sides then tell each other about it is up to the host, and to [`Server::packets`].
+//! A menu. In Java that is a UI on both sides, and a container of the game that opens the two and keeps them:
+//! `gui.factory` and `gui.holder`, which are not ported. [`ServerHost::open_ui`] says which UI a player is to see, and
+//! opening it is up to the host. What the two then tell each other is [`gui::sync`](crate::gui::sync).
 //!
 //! # What was dropped
 //!

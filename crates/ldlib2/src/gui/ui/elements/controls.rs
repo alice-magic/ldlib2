@@ -3,7 +3,7 @@
 //!
 //! # What was dropped
 //!
-//! - `setOnServerClick`, which is `gui.sync`.
+//! - `setOnServerClick`, which is [`UIElement::on_server`] for [`EventKind::MouseDown`].
 //! - `initEditorTemplate` and `canAddEditorChild`: which widgets an editor offers is the editor's.
 //!
 //! # Deviations

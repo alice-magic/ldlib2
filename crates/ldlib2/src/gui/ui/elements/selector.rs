@@ -12,7 +12,8 @@
 //!
 //! # What was dropped
 //!
-//! `setSearchOnServer`, which is `gui.sync`. A search that asks a server is a search.
+//! `setSearchOnServer`. An [`RpcEvent`](crate::gui::sync::RpcEvent) that returns the candidates is what it
+//! takes, but the thread that searches cannot send one. A search that asks a server has to have another way.
 //!
 //! # Deviations
 //!

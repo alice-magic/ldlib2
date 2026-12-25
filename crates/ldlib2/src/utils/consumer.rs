@@ -14,4 +14,4 @@
 //! `Box` or `Rc`, when that choice belongs to whoever stores the closure.
 //!
 //! The one Java caller, `RPCEventBuilder`, uses the arity to pair each argument with its class. An
-//! [`RpcMethod`](crate::syncdata::RpcMethod) declares its arguments in a list, so it never needs one.
+//! [`RpcEvent`](crate::gui::sync::RpcEvent) takes one argument, which may be a tuple, so it never needs one.

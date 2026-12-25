@@ -58,8 +58,9 @@
 //!
 //! # What was dropped
 //!
-//! - `SyncValue`, `RPCEvent`, messages, server listeners and `serverTick`: they are `gui.sync`, which
-//!   is not ported. So is the menu, with `Player` and `AbstractContainerMenu`.
+//! - The menu, with `Player` and `AbstractContainerMenu`, which is `gui.holder` and not ported. What a UI
+//!   says to the one on the other side is in [`gui::sync`](crate::gui::sync), with the methods an element
+//!   has for it. Here is only where that is kept, and when it is told.
 //! - `UIDebugger` and `embedIn`, which only the debugger asks about. A host that embeds a UI draws it
 //!   with a pose and feeds it positions in its own space, so there is no `getLastDrawPose` either.
 //! - `ModularUI.active()`, a global for code without an element at hand. [`UIElement::ui`] is for code
@@ -122,6 +123,8 @@ use crate::configurator::core::{
     Binding, ConfigNumber, Configurable, ConfigurableHistory, Configurator, ConfiguratorGroup,
     ConfiguratorKind, Editor, IConfigurable, NumberEditor, NumberType, RecordAction,
 };
+use crate::gui::sync::UISyncManager;
+use crate::gui::sync::element::ElementSync;
 use crate::math::{Rect, Size};
 use crate::syncdata::Subscription;
 use crate::utils::animation::AnimationEngine;
@@ -387,6 +390,7 @@ impl UIEvent {
             self.phase = EventPhase::Capture;
             for element in above {
                 self.call(element, true);
+                element.tell_server(self, true);
                 if self.is_stopped {
                     return;
                 }
@@ -396,6 +400,8 @@ impl UIEvent {
         let target = self.target.clone();
         self.call(&target, true);
         self.call(&target, false);
+        target.tell_server(self, true);
+        target.tell_server(self, false);
         if bubbles {
             self.phase = EventPhase::Bubble;
             for element in above.iter().rev() {
@@ -403,6 +409,7 @@ impl UIEvent {
                     return;
                 }
                 self.call(element, false);
+                element.tell_server(self, false);
             }
         }
     }
@@ -710,6 +717,8 @@ struct ElementState {
     is_internal: Cell<bool>,
     allows_hit_test: Cell<bool>,
     ui: RefCell<Weak<UiState>>,
+    /// `syncValues`, `rpcEvents`, and what is made of the latter.
+    sync: ElementSync,
     /// Its place in the [`LayoutTree`] of its UI.
     node: Cell<Option<NodeId>>,
     layout: Cell<Layout>,
@@ -788,6 +797,7 @@ impl UIElement {
             is_internal: Cell::new(false),
             allows_hit_test: Cell::new(true),
             ui: RefCell::default(),
+            sync: ElementSync::default(),
             node: Cell::new(None),
             layout: Cell::new(Layout::new()),
             subtree: Cell::new(None),
@@ -831,6 +841,11 @@ impl UIElement {
     /// `getModularUI`.
     pub fn ui(&self) -> Option<ModularUI> {
         self.0.ui.borrow().upgrade().map(ModularUI)
+    }
+
+    /// What it has that is synced, for [`gui::sync`](crate::gui::sync::element).
+    pub(crate) fn sync(&self) -> &ElementSync {
+        &self.0.sync
     }
 
     // ---- structure ----
@@ -2256,6 +2271,8 @@ struct UiState {
     frame_callbacks: RefCell<Vec<(u64, FrameCallback)>>,
     next_callback: Cell<u64>,
     ticks: Cell<u64>,
+    /// `syncManager`.
+    sync: UISyncManager,
 }
 
 impl Drop for UiState {
@@ -2315,6 +2332,7 @@ impl ModularUI {
             frame_callbacks: RefCell::default(),
             next_callback: Cell::new(0),
             ticks: Cell::new(0),
+            sync: UISyncManager::new(),
         }))
     }
 
@@ -2332,6 +2350,12 @@ impl ModularUI {
     /// [`StyleAnimation`](super::style::animation::StyleAnimation) on.
     pub fn animations(&self) -> &AnimationEngine {
         &self.0.animations
+    }
+
+    /// `syncManager` — what there is to say to the UI on the other side. It says nothing until it is
+    /// [connected](UISyncManager::connect).
+    pub fn sync_manager(&self) -> &UISyncManager {
+        &self.0.sync
     }
 
     /// `getScreenWidth` and `getScreenHeight`.
@@ -2384,6 +2408,8 @@ impl ModularUI {
             .and_then(|parent| Some((parent.0.node.get()?, element.sibling_index()?)));
         let node = self.0.tree.borrow_mut().insert(&element.layout(), parent);
         element.0.node.set(node);
+        // Before the styles, which call listeners.
+        element.0.sync.enter(&self.0.sync);
         self.0.styles.on_element_register(element);
     }
 
@@ -2393,6 +2419,7 @@ impl ModularUI {
         if let Some(node) = element.leave_layout() {
             self.0.tree.borrow_mut().remove(node);
         }
+        element.0.sync.leave(&self.0.sync);
         self.0.styles.on_element_unregister(element);
         self.0.restyled.borrow_mut().remove(element);
 
@@ -2610,11 +2637,22 @@ impl ModularUI {
         }
     }
 
-    /// `tick`. What is inactive or not displayed is passed over, with everything in it.
+    /// `tick`, on the client. What is inactive or not displayed is passed over, with everything in it. Then
+    /// what changed is sent, for which a mixin into the container screen calls `syncManager.tick()` in Java.
     pub fn tick(&self) {
+        self.tick_with(UIElement::tick);
+    }
+
+    /// `tickServer` — the same, on the server: for [`UIElement::on_server`], and not for [`UIElement::on`].
+    pub fn tick_server(&self) {
+        self.tick_with(UIElement::tick_server);
+    }
+
+    fn tick_with(&self, tick: impl Fn(&UIElement)) {
         if let Some(root) = self.own_root() {
-            root.tick();
+            tick(root);
         }
+        self.0.sync.tick();
         self.0.ticks.set(self.0.ticks.get() + 1);
     }
 
