@@ -9,4 +9,5 @@
 //! happen rather than hidden.
 
 pub mod math;
+pub mod syncdata;
 pub mod utils;
