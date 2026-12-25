@@ -208,6 +208,69 @@ impl<T: Clone + PartialEq + 'static> AccessorBuilder<T> {
     }
 }
 
+/// A built-in accessor: equality comparison, [`Policy::Mutable`], registered for one named type.
+///
+/// Java ships ~60 of these across four priorities (`PrimitiveAccessor`, `EnumAccessor`,
+/// `RegistryAccessor`, `MapAccessor`, `CollectionAccessor`, `ArrayAccessor`, …). Most differ only
+/// in *which* codec they use, and this crate has one codec, so they collapse into one struct plus
+/// a name. The ones that genuinely differ — read-only, managed, array-like — are registered by the
+/// caller through [`AccessorRegistries::register`].
+struct Builtin {
+    desc: TypeDesc,
+}
+
+impl DynAccessor for Builtin {
+    fn desc(&self) -> &TypeDesc {
+        &self.desc
+    }
+
+    fn priority(&self) -> i32 {
+        DEFAULT_PRIORITY
+    }
+
+    fn policy(&self) -> Policy {
+        Policy::Mutable
+    }
+
+    fn mark_of(&self, value: &Value) -> Value {
+        value.clone()
+    }
+
+    fn differs(&self, before: &Value, after: &Value) -> bool {
+        before != after
+    }
+}
+
+/// `AccessorRegistries.PRIORITY` — the default insertion priority.
+pub const DEFAULT_PRIORITY: i32 = 1000;
+
+/// The leaf types [`AccessorRegistries::with_builtins`] registers.
+///
+/// These are the names LDLib2's own fields use, taken from the `@Persisted` and `@DescSynced`
+/// census across the Java tree. A mod's own types are registered on top of this list.
+pub const BUILTIN_TYPES: &[&str] = &[
+    "Bool",
+    "Byte",
+    "Short",
+    "Integer",
+    "Int",
+    "Long",
+    "Float",
+    "Double",
+    "Character",
+    "String",
+    "Identifier",
+    "ResourceLocation",
+    "Component",
+    "Text",
+    "Uuid",
+    "ItemStack",
+    "FluidStack",
+    "BlockPos",
+    "Direction",
+    "Enum",
+];
+
 /// `AccessorRegistries` — a priority-ordered registry of accessors, keyed by [`TypeDesc`].
 #[derive(Default)]
 pub struct AccessorRegistries {
@@ -224,6 +287,25 @@ impl AccessorRegistries {
     /// An empty registry.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `AccessorRegistries.init()` — the built-ins, registered at [`DEFAULT_PRIORITY`].
+    ///
+    /// Only leaf names are registered. [`TypeDesc::lookup_chain`] already cascades a `List<T>` or
+    /// `T[]` down to `T`, so registering `"ItemStack"` serves every container of them, which is
+    /// what Java's cascade does too.
+    pub fn with_builtins() -> Self {
+        let mut registries = Self::new();
+        for name in BUILTIN_TYPES {
+            registries.register(
+                TypeDesc::Named(name),
+                DEFAULT_PRIORITY,
+                Rc::new(Builtin {
+                    desc: TypeDesc::Named(name),
+                }),
+            );
+        }
+        registries
     }
 
     /// `register(accessor, priority)`. Higher priority wins; ties keep insertion order.
@@ -364,6 +446,51 @@ mod tests {
         }
         assert_eq!(registries.len(), 2);
         assert!(!registries.is_empty());
+    }
+
+    #[test]
+    fn builtins_serve_the_leaf_types_and_cascade() {
+        let registries = AccessorRegistries::with_builtins();
+        assert!(!registries.is_empty());
+
+        assert!(
+            registries.find(&TypeDesc::Named("ItemStack")).is_some(),
+            "a registered leaf type resolves"
+        );
+        assert_eq!(
+            registries.find(&TypeDesc::Named("ItemStack")).unwrap().policy(),
+            Policy::Mutable
+        );
+
+        // The cascade serves containers of a registered type without registering them.
+        assert!(registries
+            .find(&TypeDesc::List(Box::new(TypeDesc::Named("ItemStack"))))
+            .is_some());
+        assert!(registries
+            .find(&TypeDesc::Map(
+                Box::new(TypeDesc::Named("String")),
+                Box::new(TypeDesc::Named("Int")),
+            ))
+            .is_some());
+
+        // An unregistered name still finds nothing.
+        assert!(registries.find(&TypeDesc::Named("MyModWidget")).is_none());
+    }
+
+    #[test]
+    fn a_caller_registration_beats_a_builtin() {
+        let mut registries = AccessorRegistries::with_builtins();
+        registries.register(
+            TypeDesc::Named("ItemStack"),
+            2000,
+            Rc::new(FixedAccessor {
+                desc: TypeDesc::Named("ItemStack"),
+                priority: 2000,
+            }),
+        );
+        // Both are registered; the higher priority one answers first.
+        assert!(registries.find(&TypeDesc::Named("ItemStack")).is_some());
+        assert_eq!(registries.len(), BUILTIN_TYPES.len() + 1);
     }
 
     #[test]

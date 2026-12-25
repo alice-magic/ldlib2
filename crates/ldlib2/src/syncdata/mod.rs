@@ -31,6 +31,20 @@
 //! [`Var::set`] returning false, because a library that cannot throw should not invent an error
 //! type for it.
 //!
+//! Four more Java classes have no Rust counterpart at all, and are dropped rather than faked:
+//!
+//! - `utils/TypeFabricator` exists because `List`, `Set`, `Queue`, `Deque`, `Map` and `Collection`
+//!   are interfaces with no no-arg constructor, so it maps each to a concrete one. In Rust those
+//!   are all `Default`, so `T: Default` *is* the fabricator.
+//! - `utils/StackSnapshots` copies an `ItemStack` and forces its component map to be owned. That
+//!   is a Mojang aliasing detail with no analogue once the value is a [`serde_json::Value`].
+//! - `mark/ItemHandlerStrategy` and `mark/FluidStorageStrategy` mark by comparing an item or fluid
+//!   handler's contents. Both need a registry this crate does not have; a mod registers its own
+//!   through [`MarkStrategies::register`].
+//! - `holder/blockentity/*` — five interfaces mixing the sync, persist and RPC faces into
+//!   `BlockEntity`. They are Minecraft's, not the library's, and [`holder::ManagedHolder`] already
+//!   carries every method they declare.
+//!
 //! # The mark
 //!
 //! Java's `IMarkFunction<TYPE, MARK>` lets the mark be a different type from the value — a
@@ -58,13 +72,16 @@ pub mod subscription;
 pub mod var;
 pub mod wire;
 
-pub use accessor::{Accessor, AccessorBuilder, AccessorRegistries, DynAccessor, Policy, TypeDesc};
+pub use accessor::{
+    Accessor, AccessorBuilder, AccessorRegistries, BUILTIN_TYPES, DEFAULT_PRIORITY, DynAccessor,
+    Policy, TypeDesc,
+};
 pub use bitset::BitSet;
 pub use content_version::{ContentChangeAware, ContentVersion};
 pub use field::{DynManagedKey, FieldHolder, FieldRefs, KeyFlags, ManagedKey};
 pub use holder::{
     apply_managed_entries, managed_entries, ManagedHolder, PersistManagedHolder, RpcManagedHolder,
-    SyncHolder, SyncPacket, SyncPacketBatch,
+    SyncHolder, SyncPacket, SyncPacketBatch, SyncValueHolder,
 };
 pub use mark::{ClosureMark, ContentVersionMark, DynMark, LazyMark, Marked, MarkFn, MarkStrategies, WithFallback};
 pub use persisted::PersistedSerializable;

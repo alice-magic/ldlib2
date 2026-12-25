@@ -14,8 +14,14 @@
 //! The initial-sync shape is kept verbatim — `{custom: …, managed: [{d: …}, …]}` — because a saved
 //! world from the Java side should still read.
 
+use crate::syncdata::accessor::Policy;
+use crate::syncdata::ref_impl::{DynRef as DynRefLike, Ref as ManagedRef};
 use crate::syncdata::rpc::{RpcMethod, RpcSender};
-use crate::syncdata::storage::FieldManagedStorage;
+use crate::syncdata::storage::{FieldManagedStorage, FieldUpdateListener};
+use crate::syncdata::subscription::Subscription;
+use crate::syncdata::var::Var;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -148,13 +154,49 @@ pub trait SyncHolder {
     fn handle_sync_packet(&mut self, payload: &[u8]);
 }
 
-/// `IManagedHolder` — the storage face.
+/// `IManagedHolder` **and** `IManaged`, merged.
+///
+/// Java keeps these as two interfaces: `IManagedHolder` is the block-entity side and `IManaged`
+/// the general side, and between them they declare `getSyncStorage`, `notifyPersistence`,
+/// `onSyncMarkChanged`, `onPersistedMarkChanged`, `addSyncUpdateListener` and `markDirty`. Every
+/// method of one is reachable from the other's, so merging them costs nothing and saves an
+/// implementor from writing the same bridge twice.
 pub trait ManagedHolder {
-    /// The holder's storage.
+    /// `IManaged.getSyncStorage`.
     fn storage(&self) -> &FieldManagedStorage;
 
     /// The holder's storage, mutably.
     fn storage_mut(&mut self) -> &mut FieldManagedStorage;
+
+    /// `IManaged.notifyPersistence` — the holder has just been written to disk.
+    fn notify_persistence(&mut self);
+
+    /// `IManaged.markDirty(name)` — force one field to be re-sent.
+    fn mark_dirty(&mut self, name: &str) {
+        if let Some(r) = self.storage().find(name) {
+            r.mark_as_dirty();
+        }
+    }
+
+    /// `IManaged.addSyncUpdateListener(name, listener)`.
+    ///
+    /// Java resolves the name to a field index and registers per field. Here the listener already
+    /// receives the field name when it fires, so one registration covers every field and the name
+    /// argument is only a filter the caller can apply itself.
+    fn add_sync_update_listener(&mut self, listener: FieldUpdateListener) -> Subscription;
+
+    /// `IManaged.onSyncMarkChanged`.
+    fn on_sync_mark_changed(&mut self, _name: &str, _dirty: bool) {}
+
+    /// `IManaged.onPersistedMarkChanged` — clears the persisted dirt and notifies.
+    fn on_persisted_mark_changed(&mut self, name: &str, dirty: bool) {
+        if dirty {
+            self.notify_persistence();
+            if let Some(r) = self.storage().find(name) {
+                r.clear_persisted_dirty();
+            }
+        }
+    }
 }
 
 /// `IPersistedManagedHolder` — the save face.
@@ -166,8 +208,70 @@ pub trait PersistManagedHolder {
     fn persist_dirty(&self, out: &mut Map<String, Value>);
 }
 
-/// Re-exported so [`PersistManagedHolder`] can name it without importing the whole module.
-pub use crate::syncdata::ref_impl::DynRef as DynRefLike;
+/// `SyncValueHolder<T>` — a managed value that owns itself.
+///
+/// Java's version wraps its own `value` field in a `ManagedKey` and calls `createRef(this)`, so
+/// the holder *is* the field. Rust gets the same thing by binding a [`ManagedRef`] to a
+/// [`Var`] it owns: the value lives here, and the ref reads and writes through it, which means
+/// dirtiness, held-back changes and listeners all work on a value that belongs to no block entity.
+///
+/// This is what a mod uses for a settings value or a network payload that is not a field of
+/// anything.
+pub struct SyncValueHolder<T> {
+    name: String,
+    var: Rc<Var<T>>,
+    reference: ManagedRef<T>,
+}
+
+impl<T: Clone + Serialize + DeserializeOwned + 'static> SyncValueHolder<T> {
+    /// A holder seeded with `value`.
+    pub fn new(name: impl Into<String>, value: T) -> Self {
+        let name = name.into();
+        let var = Rc::new(Var::owned(&name, value));
+
+        let read = {
+            let v = Rc::clone(&var);
+            move || v.get()
+        };
+        let write = {
+            let v = Rc::clone(&var);
+            move |next: T| {
+                v.set(next);
+            }
+        };
+
+        Self {
+            name: name.clone(),
+            var,
+            reference: ManagedRef::new(name, read, write, Policy::Unique, None),
+        }
+    }
+
+    /// The field's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Read the value.
+    pub fn get(&self) -> T {
+        self.var.get()
+    }
+
+    /// Write the value, dirtying the ref.
+    pub fn set(&self, value: T) {
+        self.reference.set(value);
+    }
+
+    /// The ref, for wiring into a [`FieldManagedStorage`] or attaching listeners.
+    pub fn reference(&self) -> &ManagedRef<T> {
+        &self.reference
+    }
+
+    /// The underlying var, for declaring a [`ManagedKey`](crate::syncdata::ManagedKey) over it.
+    pub fn var(&self) -> &Rc<Var<T>> {
+        &self.var
+    }
+}
 
 /// `IRpcManagedHolder` — the RPC face.
 pub trait RpcManagedHolder {
@@ -343,6 +447,27 @@ mod tests {
         assert_eq!(applied, 2);
         assert_eq!(*holder_a.borrow(), 10);
         assert_eq!(*holder_b.borrow(), 20);
+    }
+
+    #[test]
+    fn sync_value_holder_owns_its_value() {
+        let holder = SyncValueHolder::new("speed", 1.0f64);
+        assert_eq!(holder.name(), "speed");
+        assert_eq!(holder.get(), 1.0);
+
+        holder.set(2.5);
+        assert_eq!(holder.get(), 2.5);
+        assert!(
+            holder.reference().is_sync_dirty(),
+            "writing through the ref dirties it"
+        );
+    }
+
+    #[test]
+    fn sync_value_holder_ref_writes_back_to_the_var() {
+        let holder = SyncValueHolder::new("label", String::from("a"));
+        holder.reference().set(String::from("b"));
+        assert_eq!(holder.get(), "b", "the ref and the var are the same storage");
     }
 
     #[test]

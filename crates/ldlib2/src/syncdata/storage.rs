@@ -17,13 +17,24 @@
 use crate::syncdata::bitset::BitSet;
 use crate::syncdata::field::FieldRefs;
 use crate::syncdata::ref_impl::DynRef;
+use crate::syncdata::subscription::Subscription;
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A listener fired when one field changes. Java's `Consumer<TYPE>`; here `(field name, value)`,
 /// because [`DynRef`] has erased the value type.
 pub type FieldUpdateListener = Rc<dyn Fn(&str, &Value)>;
+
+/// One registered listener, plus the flag its [`Subscription`] flips.
+///
+/// Java's `FieldUpdateSubscription` holds the key and the listener and overrides `unsubscribe`.
+/// The flag is what makes unsubscribing work without handing the storage back: the closure only
+/// needs to clear a bit, so it never borrows the storage it lives in.
+struct Slot {
+    listener: FieldUpdateListener,
+    alive: Rc<Cell<bool>>,
+}
 
 /// `IManagedStorage` — the face [`holder`](crate::syncdata::holder) works through.
 ///
@@ -56,8 +67,8 @@ pub struct FieldManagedStorage {
     /// `volatile long syncMarks` — bumped on every sync so clients can tell they are stale.
     sync_marks: i64,
     initialised: bool,
-    sync_listeners: Vec<FieldUpdateListener>,
-    persist_listeners: Vec<FieldUpdateListener>,
+    sync_listeners: Vec<Slot>,
+    persist_listeners: Vec<Slot>,
 }
 
 impl FieldManagedStorage {
@@ -103,24 +114,38 @@ impl FieldManagedStorage {
             .map(|r| &**r)
     }
 
-    /// `addSyncUpdateListener`.
-    pub fn add_sync_update_listener(&mut self, listener: FieldUpdateListener) {
-        self.sync_listeners.push(listener);
+    /// `addSyncUpdateListener`. The returned [`Subscription`] is Java's
+    /// `FieldUpdateSubscription`: unsubscribing stops the listener firing, and firing it twice is
+    /// a no-op.
+    pub fn add_sync_update_listener(&mut self, listener: FieldUpdateListener) -> Subscription {
+        register(&mut self.sync_listeners, listener)
     }
 
     /// `addPersistedUpdateListener`.
-    pub fn add_persisted_update_listener(&mut self, listener: FieldUpdateListener) {
-        self.persist_listeners.push(listener);
+    pub fn add_persisted_update_listener(&mut self, listener: FieldUpdateListener) -> Subscription {
+        register(&mut self.persist_listeners, listener)
     }
 
-    /// How many sync listeners are registered.
+    /// How many sync listeners are registered, alive or not.
     pub fn sync_listener_count(&self) -> usize {
         self.sync_listeners.len()
     }
 
-    /// How many persist listeners are registered.
+    /// How many sync listeners would actually fire.
+    pub fn sync_listener_alive(&self) -> usize {
+        self.sync_listeners.iter().filter(|s| s.alive.get()).count()
+    }
+
+    /// How many persist listeners are registered, alive or not.
     pub fn persist_listener_count(&self) -> usize {
         self.persist_listeners.len()
+    }
+
+    /// Drop every slot whose subscription has been cancelled, so a long-lived holder does not
+    /// accumulate dead listeners.
+    pub fn prune_listeners(&mut self) {
+        self.sync_listeners.retain(|s| s.alive.get());
+        self.persist_listeners.retain(|s| s.alive.get());
     }
 
     /// `syncMarks` — clients compare this to decide whether to re-read.
@@ -212,17 +237,28 @@ impl ManagedStorage for FieldManagedStorage {
             .find(name)
             .map(|r| r.get_value())
             .unwrap_or(Value::Null);
-        let mut fired = 0;
-        for listener in &self.sync_listeners {
-            listener(name, &value);
-            fired += 1;
-        }
-        for listener in &self.persist_listeners {
-            listener(name, &value);
-            fired += 1;
-        }
-        fired
+        fire(&self.sync_listeners, name, &value) + fire(&self.persist_listeners, name, &value)
     }
+}
+
+/// Push a listener and hand back the subscription that cancels it.
+fn register(slots: &mut Vec<Slot>, listener: FieldUpdateListener) -> Subscription {
+    let alive = Rc::new(Cell::new(true));
+    slots.push(Slot {
+        listener,
+        alive: Rc::clone(&alive),
+    });
+    Subscription::new(move || alive.set(false))
+}
+
+/// Run every live listener. Returns how many ran.
+fn fire(slots: &[Slot], name: &str, value: &Value) -> usize {
+    let mut fired = 0;
+    for slot in slots.iter().filter(|s| s.alive.get()) {
+        (slot.listener)(name, value);
+        fired += 1;
+    }
+    fired
 }
 
 /// `MultiManagedStorage` — several storages behind one face.
@@ -427,6 +463,42 @@ mod tests {
             seen.borrow()[0],
             ("count".to_string(), serde_json::json!(0))
         );
+    }
+
+    #[test]
+    fn a_cancelled_listener_stops_firing() {
+        let (_holder, mut storage) = storage_of();
+        let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+        let mut subscription = storage.add_sync_update_listener(Rc::new({
+            let s = Rc::clone(&seen);
+            move |name: &str, _: &Value| s.borrow_mut().push(name.to_string())
+        }));
+
+        assert_eq!(storage.notify_field_update("count"), 1);
+        assert_eq!(storage.sync_listener_alive(), 1);
+        assert_eq!(seen.borrow().len(), 1);
+
+        subscription.unsubscribe();
+        assert!(!subscription.is_active());
+        assert_eq!(storage.sync_listener_alive(), 0);
+        assert_eq!(
+            storage.notify_field_update("count"),
+            0,
+            "a cancelled listener does not fire"
+        );
+
+        storage.prune_listeners();
+        assert_eq!(storage.sync_listener_count(), 0);
+    }
+
+    #[test]
+    fn unsubscribing_twice_is_a_no_op() {
+        let (_holder, mut storage) = storage_of();
+        let mut subscription = storage.add_sync_update_listener(Rc::new(|_, _| {}));
+        subscription.unsubscribe();
+        subscription.unsubscribe();
+        assert!(!subscription.is_active());
+        assert_eq!(storage.sync_listener_alive(), 0);
     }
 
     #[test]
