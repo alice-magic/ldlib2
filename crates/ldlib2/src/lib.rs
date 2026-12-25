@@ -11,5 +11,6 @@
 pub mod configurator;
 pub mod gui;
 pub mod math;
+pub mod nodegraph;
 pub mod syncdata;
 pub mod utils;
