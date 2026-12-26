@@ -6,4 +6,7 @@ target/
 # path dependency points at the workspace-root `.horizon`, which IS tracked — a
 # bare clone has to build without fetching the SDK first.
 /crates/ldlib2-mod/.horizon
+# What the mod's own tests make: the assets folder an editor's asset browser roots at, which a test has
+# nowhere else to put. In the game it is under the world's `config/`, not here.
+/crates/ldlib2-mod/config/
 **/*.rs.bk

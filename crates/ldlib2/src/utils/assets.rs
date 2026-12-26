@@ -658,7 +658,9 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
     for component in absolute.components() {
         if component == Component::ParentDir {
             normal.pop();
-        } else {
+        // A wasm has no current directory, so `absolute` fails and the `.` this joined on stays. Java's
+        // `normalize` drops it either way, and a path that keeps it is refused by whoever roots at the game.
+        } else if component != Component::CurDir {
             normal.push(component);
         }
     }

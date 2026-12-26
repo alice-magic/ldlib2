@@ -450,6 +450,11 @@ assert_eq!(library.kind.suffix(), ".snippet.json");
 [`editor/browser.rs`](../crates/ldlib2/src/editor/browser.rs). Folders on the left, files on the right. It shows the real
 file system through [`AssetFiles`](utils.md#assets), packs included.
 
+[`crates/ldlib2-mod/src/editor.rs`](../crates/ldlib2-mod/src/editor.rs) is what a game wires it to: an
+[`EditorResources`](../crates/ldlib2/src/editor/ui/resource_host.rs) made before the editor, an `AssetBrowser` rooted at
+`ldlib2/assets` under the game's folder, and the four kinds of resources loaded when a project opens. A wasm has no
+`create_dir_all`, so each kind writes its own settings first — that is what makes the folder there to browse.
+
 | Can | Limit |
 |---|---|
 | Copy, move, rename, delete, new folder | Deleting a file that is no resource cannot be undone, and it asks |

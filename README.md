@@ -20,7 +20,8 @@ In game: the library's **UI, themes, commands, mouse and keyboard input**, its *
 editor**. `/ldlib2_screen_test panel` opens one panel with a label, a slider and a button, themed by `dusk.lss`;
 `/ldlib2_editor` opens the editor with an XML project in it, and closing it asks about the project and writes down where
 its panes were. The editor's chrome is opaque and its icons are drawn: every image under `textures/gui` is read out of
-the game's GUI atlas once per load, and a sprite is drawn with `DrawContext::sprite`. The pictures in
+the game's GUI atlas once per load, and a sprite is drawn with `DrawContext::sprite`. Its resource strip is an asset
+browser over `config/ldlib2/ldlib2/assets`, with a tab per kind of resource. The pictures in
 [docs/images](docs/images) are of the game.
 
 What an editor writes goes to the game's own files. [`FileUtility`](crates/ldlib2/src/utils/files.rs) asks a
@@ -31,8 +32,9 @@ What an editor writes goes to the game's own files. [`FileUtility`](crates/ldlib
 **Not in game yet:**
 
 - Menus and block renderers. The library has both, and the mod registers none with the game.
-- Browsing resources in the editor. `EditorOptions::browser` defaults to nothing, and a browser lists folders.
 - A tiled sprite. No theme sets a wrap mode, so `Material::Tiled` is not drawn.
+- Packs in the asset browser. `PackAssets::default` holds no layers, so what the browser lists is the game's own
+  `config/ldlib2/ldlib2/assets` and nothing a mod or a resource pack ships.
 
 ## What is missing
 

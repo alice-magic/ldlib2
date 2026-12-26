@@ -734,19 +734,23 @@ of `std` and of the SDK.
 There is no safe way to get a first `Instant` in a wasm. `std` has no constructor but `now`, which is why the seam has an
 `unsafe` line. It is right for the Rust that the SDK pins. Look at it again when the pin moves.
 
-Parts of the library call `Instant::now()` themselves at `1f3b349`, so avoid them in a wasm until they are changed:
+Parts of the library called `Instant::now()` themselves at `1f3b349`. They are handed to
+[`utils::clock`](../crates/ldlib2/src/utils/clock.rs) instead, which reads what `Client` was given and answers the
+epoch on a wasm that has no clock of its own. So these run in a wasm now:
 
-| Where | What does not work |
+| Where | What it is |
 |---|---|
 | [`gui/holder.rs`](../crates/ldlib2/src/gui/holder.rs), `ModularUIContainerMenu::new` | **Every menu**, on both sides |
-| [`client/mod.rs`](../crates/ldlib2/src/client/mod.rs), `open_screen_test` | `/ldlib2_screen_test`. Fixed by `ClientHost::now` |
 | [`editor/resource/library.rs`](../crates/ldlib2/src/editor/resource/library.rs), `ResourceLibrary` | The editor's resources |
 | [`gui/ui/util.rs`](../crates/ldlib2/src/gui/ui/util.rs), `FileNode` | File trees |
 | [`gui/editor`](../crates/ldlib2/src/gui/editor/mod.rs) | The previews of the UI editor |
-| [`uitest`](../crates/ldlib2/src/uitest/mod.rs) | Tests, which are native anyway |
 
-So for a wasm mod at that commit: nothing in the library stops screens, HUDs, commands, stylesheets and synced fields.
-Node graphs need ids, for each element has one. Menus and the editor do not run.
+What is left is [`client/mod.rs`](../crates/ldlib2/src/client/mod.rs), `open_screen_test`, whose `ClientHost::now`
+defaults to `Instant::now()` — a mod overrides it, as the seam does. And [`uitest`](../crates/ldlib2/src/uitest/mod.rs),
+which is native anyway.
+
+So for a wasm mod: the clock stops nothing any more — screens, HUDs, commands, stylesheets, synced fields, menus and
+the editor all run. Node graphs need ids, for each element has one.
 
 ## Rules that will bite
 
