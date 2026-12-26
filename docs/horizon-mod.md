@@ -651,7 +651,8 @@ textured triangles, nor shaders, nor another render target. So:
 | `batch.scissor` | `push_clip` and `pop_clip`, after dividing by the GUI scale |
 | `HostContent::Text` | `text`, or `text_scaled` with the scale of the pose. Not turned |
 | `HostContent::Item`, `Fluid` | `item_stack`, `fluid`. `unverified`: the stack has to be turned into Horizon's |
-| `Material::Image`, `Tiled` | `sprite` takes a GUI sprite and a box, so an upright quad can go there. `unverified` |
+| `Material::Image` | `sprite`. [`draw.rs`](../crates/ldlib2-mod/src/draw.rs) of `mod-ldlib2` cuts each batch into quads and draws each with its own part of the image and its own box, so a nine-sliced sprite is its nine quads |
+| `Material::Tiled` | No. It is a sprite whose wrap mode is not `Clamp`, and no theme sets one |
 | `Material::Glyphs` | Not as they are: they need the red of an image as opacity. Use `FontRenderMode::Vanilla` |
 | `Material::Shader`, `Material::Layer`, `Step::Target` | No |
 | `ScenePass` | `draw_scene` draws blocks in a box, and is another camera than the library's. `unverified` |

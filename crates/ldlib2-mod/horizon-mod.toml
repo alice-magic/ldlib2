@@ -10,5 +10,5 @@ capabilities = ["registries"]
 ported_from = { id = "ldlib2", version = "2.2.52", license = "LGPL-3.0-only", url = "https://github.com/Low-Drag-MC/LDLib2" }
 
 [wasm]
-sha512 = "860101cbdec22776027e5cf21fd3e8e242d3a1e608a7ffa139e2d421b24723ac5de987715f9cdc400c0a38e0e72352c6ecac665d8f36fd6b9ebd574eec4d8cff"
+sha512 = "6cd01c5e81f56cb5a71e0e3cf1f67148ba826c9e2e3a065cf27788a7a7edfe278e2781b97d1e2e96e6a8a72fdacda9b9e0a3d53760c0e7211a1164bd5ca3d061"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

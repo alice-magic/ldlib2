@@ -336,8 +336,8 @@ Kept from Java, because shipped sheets rely on it:
 names one. `StylesheetManager::theme("dusk")` gives `ldlib2:lss/dusk`, which is all sheets of that path merged.
 
 > **Limit.** `StylesheetManager::THEMES` lists ten themes (`gdp` `ore` `mc` `modern` `dusk` `carbon` `mint` `plum`
-> `paper` `latte`). Only `dusk.lss` is in this repository, in `crates/ldlib2-mod/assets/ldlib2/lss`. Its textures are
-> not. The others have to come from a resource pack.
+> `paper` `latte`). Only `dusk.lss` is in this repository, in `crates/ldlib2-mod/assets/ldlib2/lss`, with the images it
+> names under `crates/ldlib2-mod/assets/ldlib2/textures/gui`. The others have to come from a resource pack.
 
 ![The same screen with the dusk theme](docs/images/ui-theme-dusk.png)
 <!-- ui-theme-dusk.png: the screen of ui-gallery.png with dusk.lss applied -->

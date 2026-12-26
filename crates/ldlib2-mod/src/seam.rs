@@ -65,6 +65,7 @@ pub fn start(game: &dyn ClientHost) {
     let host = GameHost::default();
     host.follow(game);
     host.read(game);
+    host.read_sheets(game);
     let seam = Seam::new(host, game.millis());
     SEAM.with(|own| own.replace(Some(seam)));
 }
@@ -173,6 +174,8 @@ impl Seam {
         let now = self.host.follow(game);
         if std::mem::take(&mut self.is_stale) {
             self.host.read(game);
+            // A pack that moved a sprite moved every region with it, so the atlas is read again.
+            self.host.read_sheets(game);
             self.client.reload();
         }
         let is_ours = game.mod_screen() == Some(MOD_ID);
@@ -245,7 +248,7 @@ impl Seam {
     }
 
     fn draw(&mut self, frame: &ClientFrame, to: &mut dyn DrawContext) {
-        let missing = draw::frame(frame, self.host.window().gui_scale, to);
+        let missing = draw::frame(frame, &self.host, self.host.window().gui_scale, to);
         self.miss(missing);
     }
 
@@ -359,16 +362,22 @@ mod tests {
 
     use super::*;
 
-    /// Writes down the texts, and counts the triangles.
+    /// Writes down the texts and the sprites, and counts the triangles.
     #[derive(Default)]
     struct Drawn {
         texts: Vec<String>,
+        sprites: Vec<(String, [f32; 4], [f32; 4])>,
         triangles: usize,
     }
 
     impl DrawContext for Drawn {
         fn triangles(&mut self, triangles: &[[GuiVertex; 3]]) {
             self.triangles += triangles.len();
+        }
+
+        fn sprite(&mut self, name: &str, src: [f32; 4], dst: [f32; 4], _: Option<u32>) -> bool {
+            self.sprites.push((name.to_owned(), src, dst));
+            true
         }
 
         fn text_scaled(&mut self, text: &str, _: [f32; 2], _: u32, _: bool, scale: f32) {
@@ -385,9 +394,20 @@ mod tests {
         }
     }
 
+    /// The images [`dusk`](../assets/ldlib2/lss/dusk.lss) names, as the game's GUI atlas would answer
+    /// them. A test has no game to read the atlas, so [`GameHost::read_sheets`] has nothing to fill the
+    /// cache with.
     fn seam() -> Seam {
         let theme = include_str!("../assets/ldlib2/lss/dusk.lss");
-        Seam::new(GameHost::fixture("ldlib2:lss/dusk.lss", theme), 1)
+        let host = GameHost::fixture("ldlib2:lss/dusk.lss", theme)
+            .with_sheet("ldlib2:textures/gui/down.png", "ldlib2:gui/down", [16, 16])
+            .with_sheet("ldlib2:textures/gui/right.png", "ldlib2:gui/right", [16, 16])
+            .with_sheet(
+                "ldlib2:textures/gui/icon/gdp_icons.png",
+                "ldlib2:gui/icon/gdp_icons",
+                [256, 256],
+            );
+        Seam::new(host, 1)
     }
 
     /// Draws the HUD or the screen, for which nothing may be missing.
@@ -466,5 +486,44 @@ mod tests {
         assert_eq!(said[4], "Typed: hell");
         let volume: f32 = said[1].trim_start_matches("Volume: ").parse().unwrap();
         assert!((volume - 75.0).abs() < 5.0, "{volume}");
+    }
+
+    /// A sprite reaches the game as a sprite: by the name the GUI atlas packed it under, with the part
+    /// of the image the element asked for and the box it goes in. The panel above has no sprite, so this
+    /// is the only thing here that proves [`draw`] draws one.
+    #[test]
+    fn a_sprite_is_drawn_by_the_name_the_atlas_packed_it_under() {
+        use ldlib2::utils::Rng;
+
+        let theme = include_str!("../assets/ldlib2/lss/dusk.lss");
+        let host = GameHost::fixture("ldlib2:lss/dusk.lss", theme)
+            .with_sheet("ldlib2:textures/gui/down.png", "ldlib2:gui/down", [16, 16]);
+        let mut client = Client::new(host.clone(), Rng::from_seed(1));
+        client.reload();
+        let xml = r#"<ui>
+            <stylesheet location="ldlib2:lss/dusk.lss"/>
+            <root style="width: 100%; height: 100%">
+                <element style="width: 20; height: 15; background: sprite(ldlib2:textures/gui/down.png)"/>
+            </root>
+        </ui>"#;
+        let ui = client.load_ui(xml).expect("the document was read");
+        let ui = client.run(ui, Instant::now());
+        client.huds.add("sprite", move || Some(ui.clone()));
+
+        let frame = client.draw_huds(host.window(), FrameInput::default(), Instant::now());
+        let mut drawn = Drawn::default();
+        seam_draw(&host, &frame, &mut drawn);
+        let [(name, src, dst)] = drawn.sprites.as_slice() else {
+            panic!("expected one sprite, got {:?}", drawn.sprites);
+        };
+        assert_eq!(name, "ldlib2:gui/down");
+        assert!(src[2] > 0.0 && src[3] > 0.0, "the part of the image: {src:?}");
+        assert!(dst[2] > 0.0 && dst[3] > 0.0, "the box it goes in: {dst:?}");
+    }
+
+    /// [`Seam::draw`] without a seam: the frame is drawn with `host`'s sheets and nothing else.
+    fn seam_draw(host: &GameHost, frame: &ClientFrame, to: &mut Drawn) {
+        let missing = draw::frame(frame, host, host.window().gui_scale, to);
+        assert_eq!(missing, BTreeSet::new(), "something could not be drawn");
     }
 }

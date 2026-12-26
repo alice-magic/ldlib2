@@ -17,10 +17,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use glam::Vec2;
 use ldlib2::client::ClientHost;
 use ldlib2::client::font::source::FontHost;
 use ldlib2::core::Platform;
-use ldlib2::gui::texture::AtlasSprite;
+use ldlib2::gui::texture::{AtlasSprite, SpriteScaling};
 use ldlib2::gui::ui::elements::Game;
 use ldlib2::gui::ui::rendering::{GuiHost, Surface};
 use ldlib2::gui::ui::style::values::Texture;
@@ -37,6 +38,31 @@ const USUAL_WIDTH: f32 = 6.0;
 // shortcut: anything else counts as `USUAL_WIDTH`, measure on demand once a UI shows another script.
 const MEASURED: [std::ops::RangeInclusive<char>; 2] = [' '..='~', '\u{a0}'..='\u{ff}'];
 
+/// An image the game can draw: the GUI atlas sprite it is packed under, and its size in its own pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet {
+    /// What [`DrawContext::sprite`](mod_api::DrawContext::sprite) draws it by.
+    pub name: String,
+    /// How large it is, in its own pixels.
+    pub size: [u32; 2],
+}
+
+/// The location an image is named by, as the GUI atlas names the file it is.
+///
+/// The library says `ldlib2:textures/gui/down.png`; the atlas, which strips `assets/` and `/textures/`
+/// off a path when it packs one, says `ldlib2:gui/down`. Vanilla's are bare paths, and so is this for
+/// anything that is not a texture under `textures/`.
+fn atlas_name(location: &str) -> String {
+    let Some((namespace, path)) = location.split_once(':') else {
+        return location.to_owned();
+    };
+    let stem = path.strip_suffix(".png").unwrap_or(path);
+    match stem.strip_prefix("textures/") {
+        Some(relative) => format!("{namespace}:{relative}"),
+        None => location.to_owned(),
+    }
+}
+
 /// What was read from the game.
 struct Known {
     /// When the game's clock was at zero.
@@ -47,6 +73,10 @@ struct Known {
     widths: RefCell<HashMap<char, f32>>,
     stylesheets: RefCell<Vec<(String, String)>>,
     lang: RefCell<Rc<Localization>>,
+    /// Where each image under `textures/gui` lies, by the location the library names it by. Filled by
+    /// [`GameHost::read_sheets`] from the GUI atlas, which is why [`GuiHost`](ldlib2::gui::ui::rendering::GuiHost)
+    /// can answer without a game to ask.
+    sheets: RefCell<HashMap<String, Sheet>>,
     /// Whether [`GameHost::files`] has run.
     has_files: Cell<bool>,
 }
@@ -77,6 +107,7 @@ impl Default for GameHost {
             widths: RefCell::default(),
             stylesheets: RefCell::default(),
             lang: RefCell::default(),
+            sheets: RefCell::default(),
             has_files: Cell::new(false),
         }))
     }
@@ -130,9 +161,55 @@ impl GameHost {
         crate::files::install(game);
     }
 
-    /// `Minecraft.getMainRenderTarget`.
-    pub fn window(&self) -> Surface {
-        Surface::new("window", self.0.framebuffer.get(), self.0.gui_scale.get())
+    /// Reads where every image under `textures/gui` lies, from the GUI atlas.
+    ///
+    /// The library asks [`GuiHost::image_size`](ldlib2::gui::ui::rendering::GuiHost::image_size) with no
+    /// game to ask, and a `dyn ClientHost` cannot be kept — every host-area trait in the SDK lends one
+    /// for a call and none hands back a handle. So the atlas is read here, once per load, and the
+    /// answers are kept. A resource pack moves every region with it, so
+    /// [`Seam::tick`](crate::seam::Seam::tick) reads again after each reload — which
+    /// [`Hooks::texture_atlas_stitched`](mod_api::Hooks::texture_atlas_stitched) precedes.
+    pub fn read_sheets(&self, game: &dyn mod_api::ClientHost) {
+        let assets = PackType::ClientResources;
+        let resolve = |id: Identifier| {
+            // The library names an image by its resource path, which is what `list_resources` answers;
+            // the atlas packs it under [`atlas_name`], and `gui_sprite` is asked by that.
+            let location = match id.namespace() {
+                "minecraft" => id.path().to_owned(),
+                namespace => format!("{namespace}:{}", id.path()),
+            };
+            let name = atlas_name(&location);
+            let region = game.gui_sprite(&Identifier::parse(&name).ok()?)?;
+            Some((
+                location,
+                Sheet {
+                    name,
+                    size: region.size,
+                },
+            ))
+        };
+        let sheets = game
+            .list_resources(assets, "textures/gui", ".png")
+            .into_iter()
+            .filter_map(resolve)
+            .collect();
+        self.0.sheets.replace(sheets);
+    }
+
+    /// Where an image lies in the GUI atlas, by the location the library names it by.
+    pub fn sheet(&self, location: &str) -> Option<Sheet> {
+        self.0.sheets.borrow().get(location).cloned()
+    }
+
+    /// The sheet of a [`vanilla-sprite`](ldlib2::gui::ui::style::values::TextureShape::VanillaSprite)
+    /// location. That is `namespace:path`, and the image is `textures/gui/sprites/path.png` — see
+    /// [`AssetImages::atlas_sprite`](ldlib2::gui::texture::AssetImages::atlas_sprite), which Java's does.
+    fn sprite_sheet(&self, location: &str) -> Option<Sheet> {
+        if let Some(sheet) = self.sheet(location) {
+            return Some(sheet);
+        }
+        let (namespace, path) = location.split_once(':')?;
+        self.sheet(&format!("{namespace}:textures/gui/sprites/{path}.png"))
     }
 
     /// A game with one stylesheet, and a window of 640 by 480 pixels at two to a unit.
@@ -144,6 +221,22 @@ impl GameHost {
         host.0.framebuffer.set(Size::of(640, 480));
         host.0.gui_scale.set(2.0);
         host
+    }
+
+    /// Puts an image in the sheet cache, for a test with no game to read the atlas.
+    #[cfg(test)]
+    pub fn with_sheet(self, location: &str, name: &str, size: [u32; 2]) -> Self {
+        let sheet = Sheet {
+            name: name.to_owned(),
+            size,
+        };
+        self.0.sheets.borrow_mut().insert(location.to_owned(), sheet);
+        self
+    }
+
+    /// `Minecraft.getMainRenderTarget`.
+    pub fn window(&self) -> Surface {
+        Surface::new("window", self.0.framebuffer.get(), self.0.gui_scale.get())
     }
 
     fn width(&self, text: &str) -> f32 {
@@ -203,12 +296,21 @@ impl Game for GameHost {
 }
 
 impl GuiHost for GameHost {
-    fn image_size(&self, _: &str) -> Option<Size> {
-        None
+    /// `ITextureSize` — from the sheet [`GameHost::read_sheets`] read out of the GUI atlas.
+    fn image_size(&self, location: &str) -> Option<Size> {
+        let sheet = self.sheet(location)?;
+        Some(Size::of(sheet.size[0] as i32, sheet.size[1] as i32))
     }
 
-    fn atlas_sprite(&self, _: &str) -> Option<AtlasSprite> {
-        None
+    /// `Minecraft.getGuiSprites().getSprite(location)`. A GUI sprite is stretched to fit: its scaling
+    /// comes from a `.mcmeta`, and no theme here ships one.
+    fn atlas_sprite(&self, location: &str) -> Option<AtlasSprite> {
+        let sheet = self.sprite_sheet(location)?;
+        Some(AtlasSprite {
+            image: sheet.name,
+            uv: [Vec2::ZERO, Vec2::ONE],
+            scaling: SpriteScaling::Stretch,
+        })
     }
 
     fn resource(&self, _: &str, _: &str) -> Option<Texture> {

@@ -16,9 +16,11 @@ page of the [Java docs](https://low-drag-mc.github.io/LowDragMC-Doc/en/ldlib2/) 
 
 ## What runs in Minecraft
 
-In game: the library's **UI, themes, commands, mouse and keyboard input**, and its **UI editor**. `/ldlib2_screen_test
-panel` opens one panel with a label, a slider and a button, themed by `dusk.lss`; `/ldlib2_editor` opens the editor with
-an XML project in it, and closing it asks about the project and writes down where its panes were. The pictures in
+In game: the library's **UI, themes, commands, mouse and keyboard input**, its **textures and sprites**, and its **UI
+editor**. `/ldlib2_screen_test panel` opens one panel with a label, a slider and a button, themed by `dusk.lss`;
+`/ldlib2_editor` opens the editor with an XML project in it, and closing it asks about the project and writes down where
+its panes were. The editor's chrome is opaque and its icons are drawn: every image under `textures/gui` is read out of
+the game's GUI atlas once per load, and a sprite is drawn with `DrawContext::sprite`. The pictures in
 [docs/images](docs/images) are of the game.
 
 What an editor writes goes to the game's own files. [`FileUtility`](crates/ldlib2/src/utils/files.rs) asks a
@@ -28,9 +30,9 @@ What an editor writes goes to the game's own files. [`FileUtility`](crates/ldlib
 
 **Not in game yet:**
 
-- Textures. An image or a sprite is not drawn, so the editor's chrome is see-through.
 - Menus and block renderers. The library has both, and the mod registers none with the game.
 - Browsing resources in the editor. `EditorOptions::browser` defaults to nothing, and a browser lists folders.
+- A tiled sprite. No theme sets a wrap mode, so `Material::Tiled` is not drawn.
 
 ## What is missing
 

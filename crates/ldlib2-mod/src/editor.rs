@@ -8,8 +8,6 @@
 //!
 //! - **Browse resources.** [`EditorOptions::browser`] defaults to nothing, so the strip on the right is empty.
 //!   A browser lists folders, and there are none.
-//! - **Draw an icon.** Icons are textures from an atlas, and [`GameHost`](crate::host::GameHost) stubs images.
-//!   The buttons are there and blank.
 //!
 //! What it *can* do is remember: its layout, its open projects and its `EditorSettings` are read and written
 //! through [`files`](crate::files), which gives [`FileUtility`](ldlib2::utils::files::FileUtility) the game's

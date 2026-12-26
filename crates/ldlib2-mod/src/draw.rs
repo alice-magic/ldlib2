@@ -7,6 +7,7 @@
 //! |---|---|
 //! | [`Material::Fill`] | its triangles |
 //! | [`Material::Sdf`] | triangles as well: see [`rounded`] |
+//! | [`Material::Image`] | [`DrawContext::sprite`], one call per quad: see [`sprite_quads`] |
 //! | [`HostContent::Text`] | [`DrawContext::text_scaled`], in the game's font. It cannot be turned, nor be bold |
 //! | the scissor box | [`DrawContext::push_clip`] |
 
@@ -21,15 +22,32 @@ use ldlib2::gui::ui::rendering::batch::{
 use ldlib2::math::Rect;
 use mod_api::{DrawContext, GuiVertex};
 
+use crate::host::GameHost;
+
 type Triangle = [GuiVertex; 3];
+/// One sprite quad: which part of the image, where it goes, and what colour it is.
+struct SpriteQuad {
+    /// `[x, y, w, h]` in the sprite's own pixels.
+    src: [f32; 4],
+    /// `[x, y, w, h]` in GUI units.
+    dst: [f32; 4],
+    /// ARGB, the colour every corner of the batch carries.
+    tint: u32,
+}
 
 /// How many straight lines a round corner is.
 const CORNER_SEGMENTS: usize = 6;
 /// How far an edge fades out to each side, in pixels, as `fwidth` has it in `sdf_rect_batched.fsh`.
 const FADE: f32 = 0.5;
 
-/// Draws a frame. Returns what of it could not be, by name.
-pub fn frame(frame: &ClientFrame, scale: f32, to: &mut dyn DrawContext) -> BTreeSet<&'static str> {
+/// Draws a frame. Returns what of it could not be, by name. `host` is where an image's sheet is read
+/// from — see [`GameHost::read_sheets`].
+pub fn frame(
+    frame: &ClientFrame,
+    host: &GameHost,
+    scale: f32,
+    to: &mut dyn DrawContext,
+) -> BTreeSet<&'static str> {
     let mut missing = BTreeSet::new();
     if !frame.uploads.is_empty() {
         missing.insert("glyph images");
@@ -39,12 +57,36 @@ pub fn frame(frame: &ClientFrame, scale: f32, to: &mut dyn DrawContext) -> BTree
     }
     for step in &frame.list.steps {
         match step {
-            Step::Draw(batch) => match triangles(&frame.list, batch, scale) {
-                Some(triangles) => clipped(batch.scissor, scale, to, |to| to.triangles(&triangles)),
-                None => {
+            Step::Draw(batch) => {
+                // An image is drawn one quad at a time: `DrawContext::sprite` takes a part of a sprite
+                // and a box to stretch it into, and the library has already cut it into nine.
+                let Material::Image(location) = &batch.material else {
+                    match triangles(&frame.list, batch, scale) {
+                        Some(triangles) => {
+                            clipped(batch.scissor, scale, to, |to| to.triangles(&triangles))
+                        }
+                        None => {
+                            missing.insert(batch.material.name());
+                        }
+                    }
+                    continue;
+                };
+                let Some(sheet) = host.sheet(location) else {
                     missing.insert(batch.material.name());
+                    continue;
+                };
+                let quads = sprite_quads(&frame.list, batch, sheet.size);
+                if quads.is_empty() {
+                    missing.insert(batch.material.name());
+                    continue;
                 }
-            },
+                let name = sheet.name;
+                clipped(batch.scissor, scale, to, |to| {
+                    for quad in &quads {
+                        to.sprite(&name, quad.src, quad.dst, Some(quad.tint));
+                    }
+                });
+            }
             Step::Host(draw) => {
                 if !text(draw, scale, to) {
                     missing.insert("item or fluid");
@@ -56,6 +98,65 @@ pub fn frame(frame: &ClientFrame, scale: f32, to: &mut dyn DrawContext) -> BTree
         }
     }
     missing
+}
+
+/// The quads of an image batch, each its own part of the image and its own box. A batch is many quads of
+/// one image — a nine-sliced sprite is up to nine — so each is read on its own: the corners come in the
+/// order [`Mesh::quad`](ldlib2::gui::ui::rendering::batch::Mesh::quad) writes them, turned by whatever
+/// pose the element had, so the box is the corners' bounds and not corner zero.
+fn sprite_quads(list: &DrawList, batch: &Batch, size: [u32; 2]) -> Vec<SpriteQuad> {
+    let stride = VertexFormat::Plain.stride();
+    let vertices = list.vertices(VertexFormat::Plain);
+    let own = &vertices[batch.base_vertex * stride..][..batch.vertex_count * stride];
+    // Six indices to a quad, as `Mesh::quad` writes them.
+    let indices = list.indices[batch.indices.clone()].as_chunks::<6>().0;
+    let (width, height) = (size[0] as f32, size[1] as f32);
+    indices
+        .iter()
+        .map(|quad| {
+            let corners = quad
+                .iter()
+                .map(|index| {
+                    let vertex = &own[usize::from(*index) * stride..];
+                    (
+                        Vec2::from_slice(vertex),
+                        Vec2::from_slice(&vertex[3..5]),
+                        Vec4::from_slice(&vertex[5..9]),
+                    )
+                })
+                .collect::<Vec<_>>();
+            // The box is the corners' bounds, not corner zero: a pose can turn the quad, and then the
+            // first index is no longer its up left. Every corner of one image batch carries one colour,
+            // so the first is the sprite's.
+            let mut position = Vec2::splat(f32::INFINITY);
+            let mut uv = position;
+            let mut far = Vec2::splat(f32::NEG_INFINITY);
+            let mut uv_far = far;
+            for &(at, texture, _) in &corners {
+                position = position.min(at);
+                uv = uv.min(texture);
+                far = far.max(at);
+                uv_far = uv_far.max(texture);
+            }
+            let tint = corners[0].2.to_array();
+            let tint = tint.map(|part| (part.clamp(0.0, 1.0) * 255.0).round() as u8);
+            SpriteQuad {
+                src: [
+                    uv.x * width,
+                    uv.y * height,
+                    (uv_far.x - uv.x) * width,
+                    (uv_far.y - uv.y) * height,
+                ],
+                dst: [
+                    position.x,
+                    position.y,
+                    far.x - position.x,
+                    far.y - position.y,
+                ],
+                tint: u32::from_be_bytes(tint),
+            }
+        })
+        .collect()
 }
 
 /// `GuiGraphics.enableScissor`, around `draw`. The box is in pixels.
@@ -334,5 +435,78 @@ mod tests {
         );
         assert_eq!((read.half, read.border), (Vec2::new(20.0, 10.0), 1.5));
         assert_eq!(read.radius, Vec4::new(1.0, 2.0, 3.0, 4.0));
+    }
+
+    /// One vertex of [`VertexFormat::Plain`]: a position, a texture coordinate, and a colour.
+    fn plain(position: [f32; 2], uv: [f32; 2]) -> Vec<f32> {
+        let mut vertex = vec![position[0], position[1], 0.0, uv[0], uv[1]];
+        vertex.extend([1.0; 4]);
+        assert_eq!(vertex.len(), VertexFormat::Plain.stride());
+        vertex
+    }
+
+    /// A batch of one image, over `vertices` and `indices`.
+    fn image_batch(vertices: Vec<f32>, indices: Vec<u16>) -> (DrawList, Batch) {
+        let count = vertices.len() / VertexFormat::Plain.stride();
+        let list = DrawList {
+            buffers: [vertices, Vec::new(), Vec::new()],
+            indices,
+            ..Default::default()
+        };
+        let batch = Batch {
+            material: Material::Image("ldlib2:textures/gui/down.png".to_owned()),
+            scissor: None,
+            base_vertex: 0,
+            vertex_count: count,
+            indices: 0..list.indices.len(),
+        };
+        (list, batch)
+    }
+
+    #[test]
+    fn an_image_becomes_a_sprite_with_its_own_part_and_box() {
+        // The quad `Mesh::quad` writes for a box at (10, 20) of 30 by 40, over the quarter of an image
+        // from (0.25, 0.5) to (0.75, 1.0): down left, down right, up right, up left.
+        let (list, batch) = image_batch(
+            [
+                plain([10.0, 60.0], [0.25, 1.0]),
+                plain([40.0, 60.0], [0.75, 1.0]),
+                plain([40.0, 20.0], [0.75, 0.5]),
+                plain([10.0, 20.0], [0.25, 0.5]),
+            ]
+            .concat(),
+            vec![0, 1, 2, 2, 3, 0],
+        );
+        let quads = sprite_quads(&list, &batch, [256, 256]);
+        assert_eq!(quads.len(), 1);
+        // The part of the image is its texture coordinates times its size; the box is where it goes.
+        assert_eq!(quads[0].src, [64.0, 128.0, 128.0, 128.0]);
+        assert_eq!(quads[0].dst, [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(quads[0].tint, 0xffff_ffff);
+    }
+
+    #[test]
+    fn a_nine_sliced_sprite_is_each_its_own_quad() {
+        // Two of the nine, side by side: a border column and the middle. Each keeps its own part.
+        let (list, batch) = image_batch(
+            [
+                plain([0.0, 10.0], [0.0, 0.5]),
+                plain([5.0, 10.0], [0.25, 0.5]),
+                plain([5.0, 0.0], [0.25, 0.25]),
+                plain([0.0, 0.0], [0.0, 0.25]),
+                plain([5.0, 10.0], [0.25, 0.5]),
+                plain([20.0, 10.0], [0.5, 0.5]),
+                plain([20.0, 0.0], [0.5, 0.25]),
+                plain([5.0, 0.0], [0.25, 0.25]),
+            ]
+            .concat(),
+            vec![0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4],
+        );
+        let quads = sprite_quads(&list, &batch, [64, 64]);
+        assert_eq!(quads.len(), 2);
+        assert_eq!(quads[0].src, [0.0, 16.0, 16.0, 16.0]);
+        assert_eq!(quads[0].dst, [0.0, 0.0, 5.0, 10.0]);
+        assert_eq!(quads[1].src, [16.0, 16.0, 16.0, 16.0]);
+        assert_eq!(quads[1].dst, [5.0, 0.0, 15.0, 10.0]);
     }
 }
