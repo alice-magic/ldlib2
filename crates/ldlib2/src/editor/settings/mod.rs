@@ -25,9 +25,9 @@
 pub mod pages;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::{fs, io};
+use std::io;
 
 use serde_json::Value;
 
@@ -148,13 +148,13 @@ impl EditorSettings {
     /// When the file cannot be written, or a broken one not be put aside.
     pub fn save_to_file(&self) -> io::Result<()> {
         let mut all = CompoundTag::new();
-        if self.file.exists() {
+        if FileUtility::exists(&self.file) {
             match FileUtility::load_json(&self.file) {
                 Ok(saved) => all = saved,
                 Err(_) => {
                     let mut aside = self.file.clone().into_os_string();
                     aside.push(".broken");
-                    fs::rename(&self.file, aside)?;
+                    FileUtility::rename(&self.file, Path::new(aside.as_os_str()))?;
                 }
             }
         }
@@ -168,7 +168,7 @@ impl EditorSettings {
     ///
     /// When there is a file that cannot be read.
     pub fn load_from_file(&self) -> io::Result<Vec<String>> {
-        if self.settings.borrow().is_empty() || !self.file.exists() {
+        if self.settings.borrow().is_empty() || !FileUtility::exists(&self.file) {
             return Ok(Vec::new());
         }
         Ok(self.load(&FileUtility::load_json(&self.file)?))

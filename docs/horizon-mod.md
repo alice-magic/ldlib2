@@ -726,7 +726,7 @@ of `std` and of the SDK.
 | `Instant::now()` | **panics**, and a panic disables the mod | Pass a clock made from `mod_api::ClientHost::millis()`, as in the seam |
 | `SystemTime::now()` | panics | |
 | Threads | `spawn` returns an error | `AsyncThreadData::add` returns it. `SearchEngine::search_word` too, so the searches of pickers and of the asset browser cannot run |
-| Files | every `std::fs` call returns an error | No settings file, no projects, no `AssetFiles`. Read resources through `mod_api::ClientHost::resource` |
+| Files | every `std::fs` call returns an error | Hand [`FileUtility`](../crates/ldlib2/src/utils/files.rs) a [`FileStore`](../crates/ldlib2/src/utils/files.rs) over `mod_api::ClientHost::config_files`, as [`files.rs`](../crates/ldlib2-mod/src/files.rs) does. `config_files` is `WorldOnly`, so install it from a tick, not from `client_setup`. Resources still come through `mod_api::ClientHost::resource` |
 | `Uuid::new_v4()` | JavaScript, which is not there. The game refuses a mod with such imports | The workspace's `wasm-bindgen`: see [getting-started.md](getting-started.md#the-mod-crate) |
 | The system's clipboard | the calls do not exist in a wasm build | Keep one of your own |
 

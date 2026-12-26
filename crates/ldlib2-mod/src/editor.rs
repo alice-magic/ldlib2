@@ -6,15 +6,14 @@
 //!
 //! # What it cannot do here
 //!
-//! - **Remember anything.** An editor keeps its layout, its open projects and its settings in files under the
-//!   game's folder, through [`EditorStore`], which reads and writes with `std::fs`. A wasm has no folder, so
-//!   every read comes back empty and every write fails, and the editor starts as new each time. Making the
-//!   paths real means giving [`FileUtility`](ldlib2::utils::files::FileUtility) the game's
-//!   [`ConfigFiles`](mod_api::ConfigHost) instead of `std::fs`.
 //! - **Browse resources.** [`EditorOptions::browser`] defaults to nothing, so the strip on the right is empty.
 //!   A browser lists folders, and there are none.
 //! - **Draw an icon.** Icons are textures from an atlas, and [`GameHost`](crate::host::GameHost) stubs images.
 //!   The buttons are there and blank.
+//!
+//! What it *can* do is remember: its layout, its open projects and its `EditorSettings` are read and written
+//! through [`files`](crate::files), which gives [`FileUtility`](ldlib2::utils::files::FileUtility) the game's
+//! [`ConfigFiles`](mod_api::ConfigHost) in place of `std::fs`.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -30,22 +29,27 @@ use ldlib2::utils::assets::{AssetFiles, AssetMounts, PackAssets};
 /// What the screen test is called.
 pub const NAME: &str = "editor";
 
-/// Where an editor would keep its files, had a wasm one. Relative to the game's folder, as [`EditorStore`]
-/// takes it.
-const FOLDER: &str = "config/ldlib2";
+/// Where an editor keeps its files. Relative to the game's folder, as [`EditorStore`] takes it, and the same
+/// folder [`ConfigFiles`](mod_api::ConfigHost) roots at — see [`files`](crate::files).
+const FOLDER: &str = crate::files::FOLDER;
 
-/// Adds the editor as a screen test, and `/ldlib2_editor` to open it.
+/// Adds the editor as a screen test, and `/ldlib2_editor` to open it — and, when it is already open, to
+/// close it. Closing is the way a layout is saved: [`Editor::close`] ends the project, and ending one writes
+/// down where its panes were. Opening alone never does.
 pub fn install(client: &mut Client) {
     client.add_screen_test(NAME, make);
-    client.commands.add(Command::leaf(
-        "ldlib2_editor",
-        |client: &mut Client| {
-            let is_open = client.open_screen_test(NAME);
-            is_open
-                .then(String::new)
-                .ok_or_else(|| "the editor could not be made".to_owned())
-        },
-    ));
+    client.commands.add(Command::leaf("ldlib2_editor", |client: &mut Client| {
+        let editor = client.screen().and_then(|ui| ui.root().widget::<Editor>());
+        if let Some(editor) = editor {
+            // `exit`, not `close`: this editor is a screen, and `close` goes through a window it is not in.
+            editor.exit(None);
+            return Ok(String::new());
+        }
+        client
+            .open_screen_test(NAME)
+            .then(String::new)
+            .ok_or_else(|| "the editor could not be made".to_owned())
+    }));
 }
 
 /// The editor, with an XML project open in it — the one the library's own tests open.
@@ -111,5 +115,23 @@ mod tests {
         // And opening it makes a screen, which is the same element `make` makes.
         assert!(client.open_screen_test(NAME));
         assert!(client.screen().is_some());
+    }
+
+    /// The command opens the editor, and closes it again. The project here was never saved, so closing asks
+    /// about it first and the editor stays until that is answered — the work is not dropped by a second
+    /// `/ldlib2_editor`.
+    #[test]
+    fn the_command_closes_the_editor_it_opened() {
+        let mut client = client();
+        install(&mut client);
+        let commands = client.commands.clone();
+        commands.run(&mut client, "ldlib2_editor").expect("it opened");
+        assert!(client.screen().expect("a screen").root().widget::<Editor>().is_some());
+
+        commands.run(&mut client, "ldlib2_editor").expect("it closed");
+        let asked = client.screen().expect("a screen");
+        let editor = asked.root().widget::<Editor>().expect("the editor");
+        assert!(editor.project().is_some(), "closing dropped the project");
+        assert!(editor.is_project_dirty(), "a project never saved is not dirty");
     }
 }

@@ -47,6 +47,8 @@ struct Known {
     widths: RefCell<HashMap<char, f32>>,
     stylesheets: RefCell<Vec<(String, String)>>,
     lang: RefCell<Rc<Localization>>,
+    /// Whether [`GameHost::files`] has run.
+    has_files: Cell<bool>,
 }
 
 /// The game, for the library. A clone is the same one.
@@ -75,6 +77,7 @@ impl Default for GameHost {
             widths: RefCell::default(),
             stylesheets: RefCell::default(),
             lang: RefCell::default(),
+            has_files: Cell::new(false),
         }))
     }
 }
@@ -113,6 +116,18 @@ impl GameHost {
                 .set(Size::of(width as i32, height as i32));
         }
         self.0.now.get()
+    }
+
+    /// Gives [`FileUtility`](ldlib2::utils::files::FileUtility) the game's files, once.
+    ///
+    /// `config_files` is `WorldOnly`, so `client_setup` is refused it and this waits for the first tick —
+    /// see [`Seam::tick`](crate::seam::Seam::tick). Until then the library reads and writes `std::fs`, which
+    /// on a wasm answers nothing.
+    pub fn files(&self, game: &dyn mod_api::ClientHost) {
+        if self.0.has_files.replace(true) {
+            return;
+        }
+        crate::files::install(game);
     }
 
     /// `Minecraft.getMainRenderTarget`.

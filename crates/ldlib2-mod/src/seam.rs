@@ -168,6 +168,8 @@ impl Seam {
     pub fn tick(&mut self, game: &mut dyn ClientHost) {
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen::host::stir(game.millis());
+        // `config_files` is `WorldOnly`, so the library's files can only be handed over from here.
+        self.host.files(game);
         let now = self.host.follow(game);
         if std::mem::take(&mut self.is_stale) {
             self.host.read(game);

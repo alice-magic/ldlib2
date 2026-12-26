@@ -11,6 +11,7 @@
 //! | [`seam`] | the [`Client`](ldlib2::client::Client), and those calls |
 //! | [`keys`] | a key vanilla named, as the GLFW number the library takes |
 //! | [`host`] | what the library asks of the game |
+//! | [`files`] | the library's files, from the game's `config/ldlib2/` |
 //! | [`draw`] | a frame of the library's, with what the game lets a mod draw |
 //! | [`panel`] | a UI to see it by |
 //! | [`editor`] | the UI editor, as `/ldlib2_editor` |
@@ -21,11 +22,13 @@
 //!
 //! - Menus: `LDMenuTypes::read` and `Client::open_menu`. No menu of the library's is registered with the game.
 //! - `BlockRenderers::at`. No block is.
-//! - What an editor remembers. It runs — `/ldlib2_editor` opens it with a project in it — but its layout, its
-//!   projects and its `EditorSettings` live in files, and [`editor`] has none to read or write.
+//! - What an editor remembers. It runs — `/ldlib2_editor` opens it with a project in it — and its layout, its
+//!   projects and its `EditorSettings` are read and written through [`files`], so they last. What they cannot
+//!   do here is browse: [`EditorOptions::browser`] defaults to nothing, and a browser lists folders.
 
 pub mod draw;
 pub mod editor;
+pub mod files;
 pub mod host;
 pub mod keys;
 pub mod panel;

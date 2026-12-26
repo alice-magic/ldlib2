@@ -16,16 +16,21 @@ page of the [Java docs](https://low-drag-mc.github.io/LowDragMC-Doc/en/ldlib2/) 
 
 ## What runs in Minecraft
 
-As of `ed4c9cf`, in game: the library's **UI, themes, commands and mouse input**. That is one panel with a label, a slider
-and a button, themed by `dusk.lss`. It is drawn as a layer of the HUD, and as the screen that
-`/ldlib2_screen_test panel` opens. The pictures in [docs/images](docs/images) are of the game.
+In game: the library's **UI, themes, commands, mouse and keyboard input**, and its **UI editor**. `/ldlib2_screen_test
+panel` opens one panel with a label, a slider and a button, themed by `dusk.lss`; `/ldlib2_editor` opens the editor with
+an XML project in it, and closing it asks about the project and writes down where its panes were. The pictures in
+[docs/images](docs/images) are of the game.
+
+What an editor writes goes to the game's own files. [`FileUtility`](crates/ldlib2/src/utils/files.rs) asks a
+[`FileStore`](crates/ldlib2/src/utils/files.rs) rather than `std::fs`, and
+[`crates/ldlib2-mod/src/files.rs`](crates/ldlib2-mod/src/files.rs) installs the game's `ConfigFiles` there, rooted at
+`config/ldlib2/`. A process gets `std::fs` unless it says otherwise.
 
 **Not in game yet:**
 
-- The editor. It is in the library and tested there, and nothing opens it in the game.
-- Keyboard input. A text field can be clicked and not typed into.
-- Textures. An image or a sprite is not drawn.
+- Textures. An image or a sprite is not drawn, so the editor's chrome is see-through.
 - Menus and block renderers. The library has both, and the mod registers none with the game.
+- Browsing resources in the editor. `EditorOptions::browser` defaults to nothing, and a browser lists folders.
 
 ## What is missing
 

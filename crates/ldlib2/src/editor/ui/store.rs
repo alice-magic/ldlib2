@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::{fs, mem};
+use std::mem;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -198,7 +198,7 @@ impl EditorStore {
             Err(_) => {
                 let mut aside = file.as_os_str().to_owned();
                 aside.push(".broken");
-                fs::rename(file, aside)?;
+                FileUtility::rename(file, Path::new(aside.as_os_str()))?;
                 T::default()
             }
         };
@@ -256,7 +256,7 @@ impl EditorStore {
 
     fn is_file(&self, path: &str) -> bool {
         let found = self.files.locate(&self.resolve(path));
-        found.is_some_and(|found| found.is_file())
+        found.is_some_and(|found| FileUtility::is_file(&found))
     }
 
     /// `getRecentProjects` — the files of these types that were open last, the latest first, without those
@@ -312,7 +312,7 @@ impl EditorStore {
         let projects: Projects = Self::read(&self.file(PROJECTS))?;
         let folder = projects.browser_paths.get(&self.portable(project));
         let folder = folder.map(|folder| self.resolve(folder));
-        Ok(folder.filter(|folder| folder.is_dir()))
+        Ok(folder.filter(|folder| FileUtility::is_dir(folder)))
     }
 
     /// `setBrowserPath`.
@@ -354,6 +354,7 @@ impl EditorStore {
 #[cfg(test)]
 pub(crate) mod tests {
     use serde_json::json;
+    use std::fs;
     use uuid::Uuid;
 
     use super::*;

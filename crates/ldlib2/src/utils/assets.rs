@@ -388,8 +388,8 @@ impl PackAssets {
             .roots
             .iter()
             .map(|(root, source)| (root.path.join(path), source.as_str()))
-            .find(|(file, _)| file.exists())?;
-        (found.is_file() || self.is_listed(held)).then_some((found, source))
+            .find(|(file, _)| FileUtility::exists(file))?;
+        (FileUtility::is_file(&found) || self.is_listed(held)).then_some((found, source))
     }
 
     /// `folder` — what every layer holds in a listed folder, topmost first.
@@ -404,7 +404,7 @@ impl PackAssets {
             .flat_map(|held| &held.roots)
             .map(|(root, _)| root.path.join(path))
             // Whatever is under a file is not in a folder of that name.
-            .take_while(|folder| !folder.is_file())
+            .take_while(|folder| !FileUtility::is_file(folder))
             .flat_map(|folder| FileUtility::list_directory(&folder))
             .filter(|entry| name_of(entry).is_some_and(is_file_path))
             .collect()
@@ -439,7 +439,7 @@ impl AssetFiles {
     /// What this gives for a file that [`AssetFiles::is_packed`] is not to be written to. A folder can
     /// be in several layers, so read one with [`AssetFiles::list`].
     pub fn locate(&self, file: &Path) -> Option<PathBuf> {
-        if file.exists() {
+        if FileUtility::exists(file) {
             return Some(file.to_path_buf());
         }
         Some(self.packed(file)?.0)
@@ -467,7 +467,7 @@ impl AssetFiles {
         self.is_packed(file)
             || self.spot(file).is_some_and(|(namespace, path)| {
                 let held = self.packs.locate(&namespace, &path);
-                held.is_some_and(|(found, _)| found.is_dir())
+                held.is_some_and(|(found, _)| FileUtility::is_dir(&found))
             })
     }
 
@@ -522,7 +522,7 @@ impl AssetFiles {
             return None;
         }
         self.locate(&self.mounts.directory_of(namespace)?.join(path))
-            .filter(|file| file.is_file())
+            .filter(|file| FileUtility::is_file(file))
     }
 
     /// `ResourceHelper.isTextureExist` — `path` without the `textures/` or the `.png`.
@@ -552,18 +552,18 @@ impl AssetFiles {
 
     /// Where a file only the layers hold is, and what to call that.
     fn packed(&self, file: &Path) -> Option<(PathBuf, String)> {
-        if file.exists() {
+        if FileUtility::exists(file) {
             return None;
         }
         let (namespace, path) = self.spot(file)?;
         let (found, source) = self.packs.locate(&namespace, &path)?;
         let source = source.to_owned();
-        let source = if found.is_dir() { namespace } else { source };
+        let source = if FileUtility::is_dir(&found) { namespace } else { source };
         Some((found, source))
     }
 
     fn packed_entries(&self, directory: &Path) -> Vec<DirEntry> {
-        if directory.is_file() {
+        if FileUtility::is_file(directory) {
             return Vec::new();
         }
         if self.is_assets_folder(directory) {

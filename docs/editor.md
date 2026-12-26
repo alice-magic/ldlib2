@@ -489,7 +489,13 @@ fn ui_editor(client: &Client, editor: &Editor, resources: &Rc<EditorResources>) 
 
 ## Files it writes
 
-`EditorStore::new(game, &files)` decides where. Paths are from the game's folder.
+`EditorStore::new(game, &files)` decides where. Paths are from the game's folder. In
+[the mod](../crates/ldlib2-mod/src/files.rs) `game` is `config/ldlib2`, and [`FileUtility`](utils.md) reads and writes
+it through the game's `ConfigFiles`, so every file below lasts between runs.
+
+![Closing the editor with a project that was never saved](docs/images/editor-ask.png)
+<!-- editor-ask.png: in the game, /ldlib2_editor run again while the project was never saved. Rejecting ends the
+     project, and ending one is what writes the layout down -->
 
 | File | Holds |
 |---|---|
