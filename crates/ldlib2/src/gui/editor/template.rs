@@ -23,7 +23,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
 
 use serde_json::{Value, from_value, json};
 
@@ -52,6 +51,7 @@ use crate::gui::ui::style::properties::PropertyRegistry as P;
 use crate::gui::ui::style::values::StyleValue;
 use crate::gui::ui::template::UITemplate;
 use crate::gui::ui::widget::{EventKind, ModularUI, Plain, UIElement, UIEvent, Widget};
+use crate::utils::clock;
 use crate::utils::search::ResultSink;
 
 /// How many ticks go by between two looks at whether anything changed.
@@ -171,7 +171,7 @@ impl TemplateView {
         self.on_save.replace(Some(Rc::new(on_save)));
         if let Some(preview) = self.stage.preview() {
             preview.set_hud(template.hud);
-            preview.load(ui, Instant::now());
+            preview.load(ui, clock::now());
         }
         if let Some(hierarchy) = self.hierarchy.widget::<Hierarchy>() {
             hierarchy.load(Some(&root));
@@ -475,7 +475,7 @@ impl TemplateView {
         }
         if let Some((template, canvas)) = self.template().zip(self.stage.canvas()) {
             let ui = self.tools.create_ui(&template);
-            canvas.start(ui, template.hud, Instant::now());
+            canvas.start(ui, template.hud, clock::now());
         }
         self.stage.show();
     }
@@ -794,6 +794,8 @@ impl TemplateView {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use glam::Vec2;
 
     use super::super::fixture::tools;

@@ -121,6 +121,7 @@ use crate::gui::ui::rendering::{FrameInput, GuiContext, GuiHost, Surface, TextDr
 use crate::gui::ui::style::engine::StylesheetManager;
 use crate::gui::ui::style::properties::PropertyRegistry;
 use crate::gui::ui::style::values::Texture;
+use crate::utils::clock;
 use crate::gui::ui::widget::{ElementRegistry, ModularUI, UI, UIElement};
 use crate::math::Size;
 use crate::utils::Rng;
@@ -401,6 +402,7 @@ impl Client {
 
     /// `onClientTick` — every UI there is goes on by a tick, and the fonts are what is set.
     pub fn tick(&mut self, now: Instant) {
+        clock::set(now);
         let windows = self.windows.ids().into_iter();
         let windows = windows.filter_map(|id| Some(self.windows.get(id)?.ui.clone()));
         let screen = self.screen.iter().cloned();
@@ -502,6 +504,7 @@ impl Client {
         now: Instant,
         draw: impl FnOnce(&mut GuiContext<'_>),
     ) -> ClientFrame {
+        clock::set(now);
         let host = Frame { client: self, now };
         let mut context = GuiContext::new(&host, surface, input);
         draw(&mut context);

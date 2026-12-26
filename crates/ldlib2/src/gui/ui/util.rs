@@ -66,6 +66,7 @@ use super::style::values::Texture;
 use super::widget::{Drag, EventKind, UIElement, UIEvent};
 use crate::math::{Position, Size};
 use crate::utils::assets::AssetFiles;
+use crate::utils::clock;
 
 // ---- trees ----
 
@@ -690,7 +691,7 @@ impl ITreeNode for FileNode {
     }
 
     fn children(&self) -> Vec<Self> {
-        self.children_at(Instant::now())
+        self.children_at(clock::now())
     }
 
     /// A file is one and a folder is not, so an empty folder still shows as something to open.

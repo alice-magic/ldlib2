@@ -40,6 +40,7 @@ use super::kind::{DisplayMode, ResourceKind};
 use super::path::{BUILT_IN, ResourcePath};
 use super::provider::{Provider, Stamp};
 use crate::utils::assets::{AssetFiles, relative};
+use crate::utils::clock;
 use crate::utils::files::FileUtility;
 
 /// `REVALIDATE_MS` — how long the file of a resource nobody lists is taken to be what it was.
@@ -308,7 +309,7 @@ impl ResourceLibrary {
 
     /// `getResource` — from the first provider that has it, or else from the file it names.
     pub fn get(&self, path: &ResourcePath) -> Option<Rc<Value>> {
-        self.get_at(path, Instant::now())
+        self.get_at(path, clock::now())
     }
 
     /// [`Self::get`] at the time `now`.
@@ -379,7 +380,7 @@ impl ResourceLibrary {
         let entry = Loose {
             value: Some(Rc::new(value)),
             stamp: Stamp::read(&file).ok(),
-            checked: Instant::now(),
+            checked: clock::now(),
         };
         self.loose.borrow_mut().insert(path.clone(), entry);
         Ok(())

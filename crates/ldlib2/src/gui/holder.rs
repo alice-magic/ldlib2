@@ -78,7 +78,6 @@ pub mod debug;
 
 use std::cmp::Reverse;
 use std::rc::Rc;
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -91,6 +90,7 @@ use super::ui::style::properties::PropertyRegistry as P;
 use super::ui::widget::{ModularUI, UI, UIElement};
 use crate::math::Size;
 use crate::misc::{ItemHandler, Stack};
+use crate::utils::clock;
 use crate::utils::data::{BlockPos, BlockState, ItemStack};
 
 /// `InteractionHand`.
@@ -165,7 +165,7 @@ impl ModularUIContainerMenu {
         player: &Rc<dyn MenuPlayer>,
         holder: Rc<dyn ContainerUIHolder>,
     ) -> Self {
-        let ui = ModularUI::new(holder.create_ui(player), Instant::now());
+        let ui = ModularUI::new(holder.create_ui(player), clock::now());
         // `setMenu`: from here on the elements are in it, and what they sync has a number. A server never has a
         // screen, and a client gives it the size of its own later.
         ui.root().set_focusable(true);

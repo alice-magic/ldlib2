@@ -12,7 +12,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::time::Instant;
 
 use taffy::FlexDirection;
 
@@ -28,6 +27,7 @@ use crate::gui::ui::elements::text_area::TextArea;
 use crate::gui::ui::elements::{Bindable, Own, method, set_displayed};
 use crate::gui::ui::widget::{EventKind, ModularUI, Plain, UIElement, WeakUIElement, Widget};
 use crate::math::Size;
+use crate::utils::clock;
 
 /// How many ticks go by between two looks at the file.
 const TICKS: u64 = 10;
@@ -176,7 +176,7 @@ impl XmlView {
             return;
         };
         match self.tools.load_xml(xml) {
-            Some(ui) => preview.load(ui, Instant::now()),
+            Some(ui) => preview.load(ui, clock::now()),
             None => preview.clear(),
         }
     }
@@ -212,7 +212,7 @@ impl XmlView {
         }
         let ui = self.tools.load_xml(&self.xml.borrow());
         if let Some((ui, canvas)) = ui.zip(self.stage.canvas()) {
-            canvas.start(ui, false, Instant::now());
+            canvas.start(ui, false, clock::now());
         }
         self.stage.show();
     }
@@ -331,6 +331,8 @@ impl Widget for XmlView {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::super::fixture::tools;
     use super::super::{install, options};
     use super::*;

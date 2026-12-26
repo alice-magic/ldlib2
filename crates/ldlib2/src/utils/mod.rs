@@ -18,6 +18,7 @@
 pub mod animation;
 pub mod assets;
 pub mod codecs;
+pub mod clock;
 pub mod color;
 pub mod consumer;
 pub mod data;
