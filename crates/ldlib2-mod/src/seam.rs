@@ -20,7 +20,8 @@ use mod_api::{ClientHost, DrawContext, ScreenView, Text};
 
 use crate::draw;
 use crate::host::GameHost;
-use crate::panel::{self, Place, Values};
+use crate::{keys, panel};
+use crate::panel::{Place, Values};
 
 /// The id of the mod, which its screen has too.
 pub const MOD_ID: &str = "ldlib2";
@@ -251,9 +252,21 @@ impl Seam {
         self.client.screen().filter(|_| self.is_open)
     }
 
+    /// Says the game is showing our screen, which [`Seam::tick`] works out from the game and a test has no
+    /// game to work it out from.
+    #[cfg(test)]
+    fn show_screen(&mut self) {
+        self.is_open = true;
+    }
+
     /// `Screen.mouseMoved` and `mouseDragged`.
     pub fn moved(&self, view: &ScreenView<'_>) {
-        let at = Vec2::from_array(view.mouse);
+        self.moved_to(Vec2::from_array(view.mouse));
+    }
+
+    /// The same, for a key: the screen hooks hand over a whole [`ScreenView`] and a key has no use for
+    /// most of it, so the pointer is all that is taken.
+    fn moved_to(&self, at: Vec2) {
         if let Some(screen) = self.screen().filter(|screen| screen.pointer() != at) {
             screen.mouse_moved(at);
         }
@@ -291,6 +304,36 @@ impl Seam {
         screen
             .map(|screen| screen.mouse_scrolled(Vec2::from_array(view.mouse), by))
             .is_some()
+    }
+
+    /// `Screen.keyPressed`, over a key vanilla named and a pointer where it is. False when the screen is
+    /// not ours, or when the name is one GLFW does not number — see [`keys`].
+    ///
+    /// The scan code is [`keys::UNKNOWN`]: the screen hooks do not carry one, and nothing in the library
+    /// reads it. A chord that is a command, ctrl+C for instance, runs here rather than in the game.
+    pub fn key_pressed(&self, at: Vec2, key: &str, mods: u32) -> bool {
+        self.moved_to(at);
+        let mods = modifiers(mods as i32);
+        self.screen()
+            .is_some_and(|screen| screen.key_pressed(keys::code_of(key), keys::UNKNOWN, mods))
+    }
+
+    /// `Screen.keyReleased`. A press the game cancelled still releases, as vanilla's does.
+    ///
+    /// False in practice: no element of the library listens for `KeyUp`, and Java's do not either. It is
+    /// wired because a mod's own element may listen, and because vanilla releases a cancelled press.
+    pub fn key_released(&self, at: Vec2, key: &str, mods: u32) -> bool {
+        self.moved_to(at);
+        let mods = modifiers(mods as i32);
+        self.screen()
+            .is_some_and(|screen| screen.key_released(keys::code_of(key), keys::UNKNOWN, mods))
+    }
+
+    /// `Screen.charTyped` — what the keyboard layout made of the keys, which is not the same as the keys.
+    /// AZERTY's key at QWERTY's W types a `z`, and a dead key's accent arrives as its character.
+    pub fn char_typed(&self, at: Vec2, c: char) -> bool {
+        self.moved_to(at);
+        self.screen().is_some_and(|screen| screen.char_typed(c))
     }
 
     /// `GameShuttingDownEvent`.
@@ -358,7 +401,15 @@ mod tests {
         let mut seam = seam();
         assert_eq!(
             drawn(&mut seam, true).texts,
-            ["LDLib2 in Rust", "Volume: 0", "Press me", "Pressed 0 times"]
+            [
+                "LDLib2 in Rust",
+                "Volume: 0",
+                "Press me",
+                "Pressed 0 times",
+                "Typed: ",
+                // The field's placeholder, which the theme gives it.
+                "text_field.empty"
+            ]
         );
         let line = "ldlib2_screen_test panel";
         assert_eq!(seam.usages(), ["ldlib2_client reload_shader", line]);
@@ -374,9 +425,25 @@ mod tests {
             screen.mouse_pressed(at, 0);
             screen.mouse_released(at, 0, Instant::now());
         }
+        // The keyboard, by the names the game gives them rather than the numbers the library takes.
+        seam.show_screen();
+        find("field").focus();
+        let at = Vec2::ZERO;
+        for c in "hello".chars() {
+            assert!(seam.char_typed(at, c), "{c} was not heard");
+        }
+        // A key a field answers to rather than one it types: backspace takes a character off.
+        assert!(seam.key_pressed(at, "key.keyboard.backspace", 0), "backspace was not heard");
+        // The release reaches the screen and nobody takes it. No element of the library listens for
+        // KeyUp — Java's do not either — so a release never cancels the game's own use of a key.
+        assert!(!seam.key_released(at, "key.keyboard.backspace", 0));
+        // A name GLFW does not number still reaches the focused element, which ignores it. Had it been
+        // read as a space the text asserted below would carry one.
+        seam.key_pressed(at, "key.keyboard.media.play", 0);
         seam.client.tick(Instant::now());
         let said = drawn(&mut seam, true).texts;
         assert_eq!(said[3], "Pressed 1 times");
+        assert_eq!(said[4], "Typed: hell");
         let volume: f32 = said[1].trim_start_matches("Volume: ").parse().unwrap();
         assert!((volume - 75.0).abs() < 5.0, "{volume}");
     }

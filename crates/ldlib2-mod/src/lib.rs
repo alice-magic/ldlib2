@@ -9,6 +9,7 @@
 //! |---|---|
 //! | here | which event of the game is which call: the table of [`ldlib2::client`] |
 //! | [`seam`] | the [`Client`](ldlib2::client::Client), and those calls |
+//! | [`keys`] | a key vanilla named, as the GLFW number the library takes |
 //! | [`host`] | what the library asks of the game |
 //! | [`draw`] | a frame of the library's, with what the game lets a mod draw |
 //! | [`panel`] | a UI to see it by |
@@ -19,14 +20,15 @@
 //!
 //! - Menus: `LDMenuTypes::read` and `Client::open_menu`. No menu of the library's is registered with the game.
 //! - `BlockRenderers::at`. No block is.
-//! - The keyboard. A text field on a screen can be clicked and not typed into.
 //! - `EditorSettings`. A wasm has no files, and the editor asks the system for the time, which panics there.
 
 pub mod draw;
 pub mod host;
+pub mod keys;
 pub mod panel;
 pub mod seam;
 
+use glam::Vec2;
 use mod_api::*;
 
 use seam::{LAYER, MOD_ID};
@@ -162,6 +164,50 @@ impl Hooks for Mod {
     ) -> Flow {
         if is_ours(host) {
             let is_heard = seam::with(|seam| seam.scrolled(event.screen, event.scroll));
+            event.cancelled |= is_heard == Some(true);
+        }
+        Flow::Continue
+    }
+
+    /// `ModularUI::key_pressed`. Cancelling stops the game's own use of the key — no Escape-close, no
+    /// hotbar — but not its characters, which come by [`Hooks::screen_char_typed_pre`] either way.
+    fn screen_key_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenKeyPressedPreEvent<'_>,
+    ) -> Flow {
+        if is_ours(host) {
+            let (at, key, mods) = (Vec2::from_array(event.screen.mouse), event.key, event.modifiers);
+            let is_heard = seam::with(|seam| seam.key_pressed(at, key, mods));
+            event.cancelled |= is_heard == Some(true);
+        }
+        Flow::Continue
+    }
+
+    /// `ModularUI::key_released`. A press that was cancelled still releases here, as vanilla's does.
+    fn screen_key_released_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenKeyReleasedPreEvent<'_>,
+    ) -> Flow {
+        if is_ours(host) {
+            let (at, key, mods) = (Vec2::from_array(event.screen.mouse), event.key, event.modifiers);
+            let is_heard = seam::with(|seam| seam.key_released(at, key, mods));
+            event.cancelled |= is_heard == Some(true);
+        }
+        Flow::Continue
+    }
+
+    /// `ModularUI::char_typed` — what the layout made of the keys. This is how a text field gets its
+    /// text: the field takes the character, and the game's own typing is cancelled with it.
+    fn screen_char_typed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenCharTypedPreEvent<'_>,
+    ) -> Flow {
+        if is_ours(host) {
+            let (at, c) = (Vec2::from_array(event.screen.mouse), event.c);
+            let is_heard = seam::with(|seam| seam.char_typed(at, c));
             event.cancelled |= is_heard == Some(true);
         }
         Flow::Continue

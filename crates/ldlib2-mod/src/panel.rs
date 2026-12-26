@@ -1,16 +1,20 @@
-//! `test.ui` — a UI to see that the library works: a panel with a label, a slider and a button, styled by
-//! `assets/ldlib2/lss/dusk.lss`, one of the themes LDLib2 ships.
+//! `test.ui` — a UI to see that the library works: a panel with a label, a slider, a button and a text
+//! field, styled by `assets/ldlib2/lss/dusk.lss`, one of the themes LDLib2 ships.
 //!
 //! It is there twice, over one [`Values`]: as a layer of the HUD, where it cannot be clicked, and as the screen
 //! `/ldlib2_screen_test panel` opens, where it can.
+//!
+//! The text field is there for the keyboard. A field can be clicked without one, so nothing else on the panel
+//! would show whether typing arrived.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ldlib2::client::Client;
 use ldlib2::gui::ui::elements::controls::Button;
 use ldlib2::gui::ui::elements::range::RangeBar;
 use ldlib2::gui::ui::elements::text::{Text, TextElement};
+use ldlib2::gui::ui::elements::text_field::TextField;
 use ldlib2::gui::ui::elements::{Bindable, bind_source};
 use ldlib2::gui::ui::widget::UI;
 
@@ -31,6 +35,7 @@ pub enum Place {
 pub struct Values {
     volume: Rc<Cell<f32>>,
     presses: Rc<Cell<u32>>,
+    typed: Rc<RefCell<String>>,
 }
 
 /// The document of the panel.
@@ -49,6 +54,8 @@ fn document(place: Place) -> String {
                     <slider-horizontal id="slider" min-value="0" max-value="100"/>
                     <button id="button" text="Press me"/>
                     <label id="presses"/>
+                    <text-field id="field" style="width: 130"/>
+                    <label id="typed"/>
                 </element>
             </root>
         </ui>"#
@@ -59,7 +66,11 @@ fn document(place: Place) -> String {
 pub fn make(client: &Client, values: &Values, place: Place) -> Option<UI> {
     let ui = client.load_ui(&document(place))?;
     let find = |id| ui.root.find(id);
-    let Values { volume, presses } = values.clone();
+    let Values {
+        volume,
+        presses,
+        typed,
+    } = values.clone();
     let shown = Rc::clone(&volume);
     bind_source::<TextElement>(&find("volume")?, move || {
         Text::literal(format!("Volume: {:.0}", shown.get()))
@@ -77,5 +88,15 @@ pub fn make(client: &Client, values: &Values, place: Place) -> Option<UI> {
     button
         .widget::<Button>()?
         .on_click(move |_| presses.set(presses.get() + 1));
+    // The field writes into `typed`, and the label under it reads that back. A field's own text would do
+    // for the screen, but the HUD copy cannot be clicked, so the label is what proves typing arrived.
+    let heard = Rc::clone(&typed);
+    find("field")?.widget::<TextField>()?.on_change(move |text| {
+        *heard.borrow_mut() = text.clone();
+    });
+    let said = Rc::clone(&typed);
+    bind_source::<TextElement>(&find("typed")?, move || {
+        Text::literal(format!("Typed: {}", said.borrow()))
+    })?;
     Some(ui)
 }
