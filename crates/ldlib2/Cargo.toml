@@ -13,3 +13,33 @@ serde.workspace = true
 serde_json.workspace = true
 taffy.workspace = true
 uuid.workspace = true
+
+[[bench]]
+name = "noise"
+path = "../../benches/noise.rs"
+harness = false
+
+[[bench]]
+name = "layout"
+path = "../../benches/layout.rs"
+harness = false
+
+[[bench]]
+name = "syncdata"
+path = "../../benches/syncdata.rs"
+harness = false
+
+[[bench]]
+name = "nodegraph"
+path = "../../benches/nodegraph.rs"
+harness = false
+
+[[bench]]
+name = "assets"
+path = "../../benches/assets.rs"
+harness = false
+
+[[bench]]
+name = "ui_sync"
+path = "../../benches/ui_sync.rs"
+harness = false
