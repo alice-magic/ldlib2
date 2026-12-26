@@ -6,11 +6,14 @@
 //! and the library is answered from that.
 //!
 //! What has the answer of a game that cannot do it, because nothing here needs more yet: the clipboard, sounds,
-//! translations, items, fluids, registries, folders and the editor's resources of [`Game`]; every image, sprite and
-//! resource of [`GuiHost`]; and all of [`FontHost`], for the game draws the text.
+//! items, fluids, registries, folders and the editor's resources of [`Game`]; every image, sprite and resource
+//! of [`GuiHost`]; and all of [`FontHost`], for the game draws the text.
+//!
+//! Translations are the exception, and they are read: [`GameHost::read`] takes `assets/<namespace>/lang/*.json`
+//! out of the resource packs, which is where LDLib2's own words are.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +25,7 @@ use ldlib2::gui::ui::elements::Game;
 use ldlib2::gui::ui::rendering::{GuiHost, Surface};
 use ldlib2::gui::ui::style::values::Texture;
 use ldlib2::math::Size;
+use ldlib2::utils::text::Localization;
 use ldlib2::utils::xml::TextStyle;
 use mod_api::{Identifier, PackType, Text};
 
@@ -42,6 +46,7 @@ struct Known {
     framebuffer: Cell<Size>,
     widths: RefCell<HashMap<char, f32>>,
     stylesheets: RefCell<Vec<(String, String)>>,
+    lang: RefCell<Rc<Localization>>,
 }
 
 /// The game, for the library. A clone is the same one.
@@ -69,6 +74,7 @@ impl Default for GameHost {
             framebuffer: Cell::default(),
             widths: RefCell::default(),
             stylesheets: RefCell::default(),
+            lang: RefCell::default(),
         }))
     }
 }
@@ -90,6 +96,7 @@ impl GameHost {
         };
         let widths = MEASURED.into_iter().flatten().filter_map(measure);
         self.0.widths.replace(widths.collect());
+        self.0.lang.replace(read_lang(game));
     }
 
     /// What can be another in every frame: the time and the window. Returns the time.
@@ -131,6 +138,36 @@ impl GameHost {
     }
 }
 
+/// The words of the library, from `assets/<namespace>/lang/*.json` of the resource packs.
+///
+/// One language, not all of them: appending every file would let whichever came last replace the keys of the
+/// others, and the SDK says nothing about which language the game is in — it offers
+/// [`language_right_to_left`](mod_api::ClientHost::language_right_to_left) and no locale. So this takes
+/// `en_us` where a pack has it, and the first file there is otherwise. LDLib2 ships four languages and only
+/// the English one is in this mod's assets; the rest arrive with whoever puts them there.
+fn read_lang(game: &dyn mod_api::ClientHost) -> Rc<Localization> {
+    let assets = PackType::ClientResources;
+    let read = |id: Identifier| {
+        let text = String::from_utf8(game.resource(assets, &id)?).ok()?;
+        serde_json::from_str::<BTreeMap<String, String>>(&text).ok()
+    };
+    let files = game.list_resources(assets, "lang", ".json");
+    let mut lang = Localization::default();
+    if let Some(entries) = prefer(&files).and_then(read) {
+        lang.append(entries);
+    }
+    Rc::new(lang)
+}
+
+/// Which of the language files is the one: `en_us` where a pack has it, and the first there is otherwise.
+fn prefer(files: &[Identifier]) -> Option<Identifier> {
+    files
+        .iter()
+        .find(|id| id.to_string().ends_with("en_us.json"))
+        .or_else(|| files.first())
+        .cloned()
+}
+
 impl Platform for GameHost {}
 
 impl FontHost for GameHost {}
@@ -142,6 +179,11 @@ impl Game for GameHost {
 
     fn gui_scale(&self) -> f32 {
         self.0.gui_scale.get()
+    }
+
+    /// `I18n`, over the language files that were read. See [`read_lang`].
+    fn localization(&self) -> Rc<Localization> {
+        Rc::clone(&self.0.lang.borrow())
     }
 }
 
@@ -203,6 +245,21 @@ impl ClientHost for GameHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_wins_when_a_pack_has_it() {
+        let of = |path: &str| Identifier::parse(path).unwrap();
+        let files = [
+            of("ldlib2:lang/zh_cn.json"),
+            of("ldlib2:lang/en_us.json"),
+            of("minecraft:lang/pt_br.json"),
+        ];
+        assert_eq!(prefer(&files).unwrap().to_string(), "ldlib2:lang/en_us.json");
+        // With no English there, the first is what there is — not a better guess than that.
+        let without_english = [files[0].clone(), files[2].clone()];
+        assert_eq!(prefer(&without_english).unwrap().to_string(), "ldlib2:lang/zh_cn.json");
+        assert!(prefer(&[]).is_none());
+    }
 
     #[test]
     fn a_text_is_split_between_words() {

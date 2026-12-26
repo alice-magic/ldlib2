@@ -13,6 +13,7 @@
 //! | [`host`] | what the library asks of the game |
 //! | [`draw`] | a frame of the library's, with what the game lets a mod draw |
 //! | [`panel`] | a UI to see it by |
+//! | [`editor`] | the UI editor, as `/ldlib2_editor` |
 //!
 //! `python tools/e2e.py` puts it into a game and drives that.
 //!
@@ -20,9 +21,11 @@
 //!
 //! - Menus: `LDMenuTypes::read` and `Client::open_menu`. No menu of the library's is registered with the game.
 //! - `BlockRenderers::at`. No block is.
-//! - `EditorSettings`. A wasm has no files, and the editor asks the system for the time, which panics there.
+//! - What an editor remembers. It runs — `/ldlib2_editor` opens it with a project in it — but its layout, its
+//!   projects and its `EditorSettings` live in files, and [`editor`] has none to read or write.
 
 pub mod draw;
+pub mod editor;
 pub mod host;
 pub mod keys;
 pub mod panel;

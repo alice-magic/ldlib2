@@ -20,7 +20,7 @@ use mod_api::{ClientHost, DrawContext, ScreenView, Text};
 
 use crate::draw;
 use crate::host::GameHost;
-use crate::{keys, panel};
+use crate::{editor, keys, panel};
 use crate::panel::{Place, Values};
 
 /// The id of the mod, which its screen has too.
@@ -103,6 +103,7 @@ impl Seam {
         client.tick(now);
         let has_screen = Rc::new(Cell::new(false));
         add_panel(&mut client, Rc::clone(&has_screen), now);
+        editor::install(&mut client);
         Self {
             client,
             host,
@@ -121,11 +122,19 @@ impl Seam {
     }
 
     /// `RegisterClientCommandsEvent` — each command with each word that can follow it.
+    ///
+    /// A command that takes nothing has no word to follow it with, and the game is told of it by its name
+    /// alone. Without that branch `/ldlib2_editor` would exist and the chat would never complete it.
     pub fn usages(&self) -> Vec<String> {
         let commands = &self.client.commands;
         let usages = |name: String| {
-            let words = commands.suggest(&self.client, &format!("{name} "));
-            words.into_iter().map(move |word| format!("{name} {word}"))
+            let mut words = commands.suggest(&self.client, &format!("{name} "));
+            if words.is_empty() {
+                words.push(String::new());
+            }
+            words
+                .into_iter()
+                .map(move |word| format!("{name} {word}").trim_end().to_owned())
         };
         commands.names().into_iter().flat_map(usages).collect()
     }
@@ -412,7 +421,16 @@ mod tests {
             ]
         );
         let line = "ldlib2_screen_test panel";
-        assert_eq!(seam.usages(), ["ldlib2_client reload_shader", line]);
+        assert_eq!(
+            seam.usages(),
+            [
+                "ldlib2_client reload_shader",
+                "ldlib2_screen_test editor",
+                line,
+                // Last, because `editor::install` adds it after the library's own.
+                "ldlib2_editor"
+            ]
+        );
         let commands = seam.client.commands.clone();
         assert_eq!(commands.run(&mut seam.client, line), Ok(String::new()));
         drawn(&mut seam, false);

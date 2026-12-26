@@ -247,6 +247,7 @@ dependencies = [
  "horizon-mod-api",
  "ldlib2",
  "log",
+ "serde_json",
  "wasm-bindgen",
 ]
 
