@@ -167,7 +167,7 @@ library to its `Cargo.toml`:
 ```toml
 [package]
 name = "mymod"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
@@ -225,7 +225,7 @@ into them is [horizon-mod.md](horizon-mod.md).
 ```toml
 id = "ldlib2"
 name = "ldlib2-rust"
-version = "0.1.0"
+version = "0.1.1"
 description = "Low Drag Lib2: UI, layout, synchronised data, node graphs and the in-game editor framework, as a Horizon mod."
 authors = ["lowdragmc", "Aomsin"]
 api = "0.2"
