@@ -2,7 +2,7 @@
 
 [LDLib2](https://github.com/Low-Drag-MC/LDLib2) by Low Drag MC, a Java and Kotlin library for Minecraft mods, ported to
 Rust: UI with layout and stylesheets, synced and saved data, an inspector, node graphs and an in-game editor. It is a
-port of 2.2.52, in two parts:
+port of 2.2.52 (NeoForge, Minecraft 1.21.1), in two parts:
 
 | Crate | |
 |---|---|
@@ -13,6 +13,18 @@ port of 2.2.52, in two parts:
 page of the [Java docs](https://low-drag-mc.github.io/LowDragMC-Doc/en/ldlib2/) went.
 
 ![The panel of the mod, opened as a screen in Minecraft](docs/images/panel-screen.png)
+
+## At a glance
+
+| | |
+|---|---|
+| Version | 0.1.1, LGPL-3.0-only, as LDLib2 is |
+| Ported from | LDLib2 2.2.52 (Low Drag MC, NeoForge, Minecraft 1.21.1) |
+| Runs on | [Horizon](https://playhorizon.dev) for Minecraft 26.3; one `.hmod` runs on 26.3 and 26.4.1 |
+| Toolchain | Rust edition 2024, rustc 1.99.1, `wasm32-unknown-unknown` for the mod |
+| Size | ~166k lines of Rust in the two crates, plus 22k lines of tests and 409 of benches |
+| Tests | 2,184 `#[test]`: 1,704 in the library's own modules, 458 under `tests/`, 22 in the seam |
+| Release | [v0.1.1](https://github.com/alice-magic/ldlib2/releases/tag/v0.1.1), with `ldlib2.hmod` and its SHA-256 |
 
 ## What runs in Minecraft
 
@@ -42,6 +54,43 @@ What an editor writes goes to the game's own files. [`FileUtility`](crates/ldlib
 - **Most of `core/mixins/`**, for the same reason: the host calls the library, and nothing is patched.
 - **Some of the look.** The `DrawContext` that the Horizon SDK gives a mod for its GUI has no shader, rotation, bold or
   offscreen layer. So rounded boxes are cut into triangles, and layers are skipped.
+
+## Layout
+
+```
+Cargo.toml            the workspace: version 0.1.1, LGPL-3.0-only, and the wasm-bindgen patch below
+benches/              seven benches, with nothing but std to time them
+crates/
+  ldlib2/             the library — no game dependency
+    src/              265 files, ~163k lines
+    tests/            458 tests, in six suites
+  ldlib2-mod/         mod-ldlib2, the seam — 8 files, 2,365 lines
+    assets/           123 files: the dusk.lss theme, 754 lang keys, 121 textures
+    src/              lib, seam, keys, host, files, draw, panel, editor
+  wasm-bindgen/       stands in for wasm-bindgen, in Rust, because the game has no JavaScript
+  wasm-bindgen-macro/ its proc macro
+docs/                 the pages, one per system, and docs/images of the game
+tools/                e2e.py drives the built mod in a real game; the rest read logs and surveys
+.horizon/sdk/         the pinned Horizon SDK, tracked in git (see "The SDK in git" below)
+```
+
+The library's packages, and what each is:
+
+| Package | Files | Lines | |
+|---|---:|---:|---|
+| [`gui`](crates/ldlib2/src/gui) | 65 | 47,694 | UI, layout, LSS stylesheets, elements, screens, HUDs, menus, slots, textures |
+| [`nodegraph`](crates/ldlib2/src/nodegraph) | 58 | 28,744 | Graphs, nodes, ports, wires, variables, the canvas |
+| [`editor`](crates/ldlib2/src/editor) | 39 | 26,240 | The in-game editor: projects, dock, windows, resources, keymaps, settings |
+| [`utils`](crates/ldlib2/src/utils) | 23 | 8,542 | Assets, XML, colour, history, search, animation, text, tags |
+| [`client`](crates/ldlib2/src/client) | 16 | 7,701 | The client half: hosts, commands, HUD, fonts, windows, renderers, scenes |
+| [`configurator`](crates/ldlib2/src/configurator) | 10 | 7,398 | The inspector, and rows for your own types |
+| [`uitest`](crates/ldlib2/src/uitest) | 19 | 6,242 | Driving a UI as a user would, without a game |
+| [`syncdata`](crates/ldlib2/src/syncdata) | 16 | 5,906 | Synced and saved fields, RPC, holders |
+| [`math`](crates/ldlib2/src/math) | 13 | 2,599 | Rects, transforms, curves, gradients, noise, easing |
+| root (`async`, `core`, `misc`, `networking`, `registry`) | 6 | 2,930 | `Platform`, `Client`/`Server`, items and fluids, RPC, registries |
+
+Every module names the Java class it reproduces in its `//!` header, and the deviations are written down where they
+happen rather than hidden. `cargo doc -p ldlib2 --open` shows them.
 
 ## Build, test and run
 
@@ -76,6 +125,42 @@ imports JavaScript, and Horizon has none: the mod builds and packs, and then the
 through `[patch.crates-io]`, and answers those imports in Rust. **Remove that crate or the patch, and the game refuses the
 mod again**, though it still builds. A mod in a workspace of its own has to
 [repeat the patch](docs/getting-started.md#the-mod-crate).
+
+### The SDK in git
+
+`.horizon/sdk/` is the Horizon SDK the manifest pins (`sdk = "c666da0ce8ba97d5542e9d321d40f9df10455e29"`, game 26.3,
+API 0.2), and it is **tracked**: 2,020 of the repository's 2,573 files. A bare clone therefore builds without fetching
+anything first. `crates/ldlib2-mod/.horizon/` is a second copy the tooling makes inside the mod crate, and it is
+ignored; so is `crates/ldlib2-mod/config/`, which is what the mod's own tests write.
+
+## Install the mod
+
+1. Use Horizon for Minecraft 26.3 or 26.4.1. One package runs on both.
+2. Put `ldlib2.hmod` into `horizon-mods/` in the game folder, the one with `options.txt`.
+3. Add the line `mod.ldlib2:true` to `horizon-mods.txt` in that folder, and start the game.
+
+Then `/ldlib2_screen_test panel` and `/ldlib2_editor` in a world.
+
+## Try it in a game, from the command line
+
+[`tools/e2e.py`](tools/e2e.py) drives the built mod inside Neko Launcher's Horizon, so a change can be seen without a
+hand on the keyboard. It uses the instance `instances/ldlib2-rust` and the world `LDLib2Test`, and talks to the game
+over a socket of its own, so another Horizon running on the machine is never the one that is driven.
+
+```sh
+python tools/e2e.py deploy     # put ldlib2.hmod into the instance, making it if there is none
+python tools/e2e.py launch     # start the game and wait until the player has spawned
+python tools/e2e.py tour       # use the panel as a player would, with a picture of each step
+python tools/e2e.py shot NAME  # write docs/images/NAME.png
+python tools/e2e.py log        # what the game's log says about mods
+python tools/e2e.py quit       # save and exit
+```
+
+`HORIZON_CTL`, `HORIZON_RES` and `LDLIB2_INSTANCE` override the paths. The rest of `tools/` reads logs and surveys:
+`errs.py` prints each distinct compiler error once, `jerrs.py` and `warns.py` do the same from a
+`--message-format json` log, `nowscan.py` finds every `Instant::now()` outside a test module (a wasm has no clock of
+its own, and each of those is a place the library would stop dead), `keysurvey.py` lists the key names Minecraft 26.3
+knows, and `survey.py` groups a Java source tree by package.
 
 ## Benchmarks
 
